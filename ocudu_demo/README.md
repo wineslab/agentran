@@ -36,6 +36,7 @@ An end-to-end agentic network demo on one machine. It needs no SDR and no model 
 | `agentran_ocudu/alarm_monitor.py` | RTWP / UL-interference alarm, KPI baseline |
 | `agentran_ocudu/demo_server.py`, `static/index.html` | Orchestrator + dashboard (:7870) |
 | `scripts/ran.sh`, `scripts/demo.sh` | Start/stop the RAN, and the whole demo |
+| `scripts/llm.sh` | Start/stop Nemotron in vLLM (`up/down/status/logs/wait`), launched as in the MWC27 orchestrator (container `edge_llm`); ready in about 75 s |
 | `scripts/scenario_ul_interference.py` | Scripted, unattended run of the scenario |
 
 ### oCUDU changes (fresh clone only)
@@ -53,7 +54,7 @@ Prerequisites (already set up on this machine): the oCUDU build above, `~/srsRAN
 
 ```bash
 cd ~/agentran/ocudu_demo
-scripts/demo.sh start          # vLLM (if down), core, gNB, interferer, srsUE + UL iperf3, shim, dashboard
+scripts/demo.sh start          # vLLM via scripts/llm.sh (if down, ~75 s), core, gNB, interferer, srsUE + UL iperf3, shim, dashboard
 # browser: http://127.0.0.1:7870   (remote: ssh -L 7870:localhost:7870 <user>@<server>)
 ```
 
@@ -81,5 +82,6 @@ Ports: vLLM 8000, gNB remote control 8101, shim 8180, interferer 8190, dashboard
 * **srsUE emits static narrowband spurs** (around PRBs 3, 5 and 69-71) and some in-band emission next to its PUSCH. The per-PRB baseline (IoT) and the tap's ±6 PRB PUSCH guard absorb this.
 * **A secondary rise appears while the cell is jammed.** With the interferer on and the UE degraded (full buffer, low MCS), PRBs around 40-46 also rise by about 10-11 dB. A wider guard (10 PRBs) did not remove it, and I did not find its root cause. The "interfered PRB" threshold is therefore 12 dB, in the alarm monitor, the AgentRAN agent and the NOC tools. The real interferer sits at about +24 dB. Weaker interferers (INR below about 15 dB) may therefore not be flagged.
 * **ZMQ runs slower than real time** (about 0.35×), so "seconds" in the KPIs are wall-clock seconds, not air-interface time.
+* **LLM start-up.** `scripts/llm.sh` uses the same launch as `~/MWC27/ochestrator/scripts/llm.sh`: the same container name `edge_llm`, so the two demos share one server; 45 % of GPU memory; 32k context; prefix caching. It does not use the recipe's `serve_nemotron_vllm.sh`. That script sets `VLLM_USE_FLASHINFER_MOE_FP8=1`, which on this GPU (SM90, no TRT-LLM MoE backend) spends about 30 minutes JIT-compiling FlashInfer MoE kernels before the server starts.
 * **First srsUE start in a fresh state directory is slow** (several minutes of FFTW planning). The wisdom is cached in `~/agentran_demo/state/ue_home`.
 * **Open5GS config is trimmed.** The fresh clone's `open5gs-5gc.yml` advertises extra TACs and S-NSSAIs, and srsUE (srsRAN_4G) cannot unpack the resulting Registration Accept. `configs/open5gs-5gc.yml` is trimmed to TAC 7 / SST 1, which matches your older working setup. The DNN is `internet`.

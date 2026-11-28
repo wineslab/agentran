@@ -25,10 +25,7 @@ wait_http() { for _ in $(seq "${2:-60}"); do curl -sf "$1" >/dev/null && return 
 
 case ${1:-} in
   start)
-    if ! curl -sf localhost:8000/v1/models >/dev/null; then
-      echo "[vLLM] starting Nemotron (first start can take ~25 min of kernel compilation)"
-      nohup "$RECIPE/scripts/serve_nemotron_vllm.sh" > "$LOGS/vllm.log" 2>&1 &
-    else echo "[vLLM] already serving"; fi
+    echo "[vLLM]"; "$DEMO_DIR/scripts/llm.sh" up   # MWC27-style launch, ready in a few minutes
     "$DEMO_DIR/scripts/ran.sh" start
     echo "[E2 shim]"; start_bg shim "$PY" "$DEMO_DIR/e2/ocudu_e2_shim.py"
     wait_http localhost:8180/health 30 || echo "  shim not answering yet"
@@ -41,14 +38,14 @@ case ${1:-} in
   stop)
     stop_bg demo; stop_bg shim
     "$DEMO_DIR/scripts/ran.sh" stop "${2:-}"
-    if [[ ${2:-} == all ]]; then docker stop nemotron-vllm 2>/dev/null || true; fi
+    if [[ ${2:-} == all ]]; then "$DEMO_DIR/scripts/llm.sh" down; docker stop nemotron-vllm 2>/dev/null || true; fi
     ;;
   status)
     "$DEMO_DIR/scripts/ran.sh" status
     for n in shim demo; do
       if [[ -f $RUN/$n.pid ]] && kill -0 "$(cat "$RUN/$n.pid")" 2>/dev/null; then echo "$n: running"; else echo "$n: stopped"; fi
     done
-    curl -sf localhost:8000/v1/models >/dev/null && echo "vLLM: serving" || echo "vLLM: down"
+    "$DEMO_DIR/scripts/llm.sh" status
     ;;
   *) echo "usage: $0 start|stop [all]|status"; exit 1 ;;
 esac
