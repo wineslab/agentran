@@ -11,7 +11,7 @@ DEMO_DIR=$(cd "$(dirname "$0")/.." && pwd)
 OCUDU_DIR=${OCUDU_DIR:-$HOME/agentran_demo/ocudu}
 LOGS=${DEMO_LOGS:-$HOME/agentran_demo/logs}
 PY=${PY:-$HOME/.venvs/agentran-demo/bin/python}
-UL_RATE=${UL_RATE:-8M}          # iperf3 UL target rate
+UL_RATE=${UL_RATE:-30M}         # iperf3 UL target rate (~60% of the PRBs when clean, PRB-limited when jammed)
 RUN=$LOGS/run; mkdir -p "$RUN"
 COMPOSE=(docker compose -f "$DEMO_DIR/docker/docker-compose.yml")
 

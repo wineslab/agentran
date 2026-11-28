@@ -23,6 +23,7 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -30,7 +31,7 @@ sys.path.insert(0, str(HERE.parents[1]))  # agentran repo root (agents/, shared/
 
 from shared.state import SharedState  # noqa: E402
 
-from agentran_ocudu import llm  # noqa: E402
+from agentran_ocudu import alarm_monitor, interference_agent, llm, noc_live  # noqa: E402
 from agentran_ocudu.alarm_monitor import AlarmMonitor  # noqa: E402
 from agentran_ocudu.interference_agent import DEFAULT_INTENT, PRBInterferenceAgent  # noqa: E402
 from agentran_ocudu.noc_live import LiveTools, run_noc_session  # noqa: E402
@@ -48,7 +49,7 @@ class Bus:
     def emit(self, typ, data=None):
         ev = {"type": typ, "t": time.time(), "data": data or {}}
         self.log.append(ev)
-        self.log = self.log[-500:]
+        self.log = self.log[-3000:]
         for q in list(self.subs):
             if q.qsize() < 1000:
                 q.put_nowait(ev)
@@ -97,6 +98,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="AgentRAN x oCUDU x NOC demo", lifespan=lifespan)
 http = httpx.AsyncClient(timeout=15)
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 
 @app.get("/")
@@ -111,7 +113,7 @@ async def events(request: Request):
 
     async def gen():
         try:
-            for ev in bus.log[-200:]:
+            for ev in list(bus.log):
                 yield f"data: {json.dumps(ev, default=str)}\n\n"
             while not await request.is_disconnected():
                 try:
@@ -138,8 +140,11 @@ async def state():
     snap, hist, health, blk, itf = await asyncio.gather(
         _get(f"{SHIM}/kpm/snapshot", window=5, threshold_db=12), _get(f"{SHIM}/kpm/history", seconds=180),
         _get(f"{SHIM}/health"), _get(f"{SHIM}/control/blocklist"), _get(f"{INTERFERER}/status"))
+    bfile = Path(os.environ.get("DEMO_STATE", Path.home() / "agentran_demo/state")) / "prb_baseline.json"
     return {
         "snapshot": snap, "history": hist, "shim": health, "blocklist": blk, "interferer": itf,
+        "baseline_at": bfile.stat().st_mtime if bfile.exists() else None,
+        "noc": {"running": noc["running"], "count": noc["count"]},
         "llm_ready": await llm.ready(), "model": llm.MODEL,
         "alarm": monitor.alarm, "alarm_status": monitor.last_status, "baseline_kpis": monitor.baseline_kpis,
         "auto_noc": monitor.auto_noc, "noc_running": noc["running"],
@@ -194,6 +199,38 @@ async def agent_clear():
     await agent.handle_command({"type": "clear_all_blocks"})
     bus.emit("agent_decision", {"time": time.strftime("%H:%M:%S"), "trigger": "operator", "applied_ranges": [],
                                 "changed": True, "decision": {"action": "clear", "reasoning": "operator reset"}})
+    return {"ok": True}
+
+
+@app.get("/api/agents/info")
+async def agents_info():
+    """Static description of the agents for the detail pages: prompts, tool schemas, SOP, guardrails."""
+    sample = noc_live.build_incident_row({"raised_at": time.time(), "kpi": {}, "baseline": {}}, 0)
+    system, user = noc_live.build_prompt(sample)
+    sop, sop_key, _ = noc_live.core.sop_for(sample["fault_category"])
+    ar_msgs = agent._prompt({}, shared.get_intent(agent.agent_type) or DEFAULT_INTENT, None)
+    return {
+        "noc": {"model": llm.MODEL, "recipe": str(noc_live.RECIPE), "system": system, "user_template": user,
+                "sop_key": sop_key, "sop": sop, "tools": noc_live.recipe_tools(), "fault_category": noc_live.FAULT_CATEGORY},
+        "agentran": {"model": llm.MODEL, "intent": shared.get_intent(agent.agent_type), "config": interference_agent.CONFIG,
+                     "system": ar_msgs[0]["content"], "user_template": ar_msgs[1]["content"], "mcp_tools": agent.mcp_tools,
+                     "status": shared.get_status(agent.agent_type), "ul_block": agent.current_ul_block},
+        "monitor": {"iot_threshold_db": alarm_monitor.IOT_THRESHOLD_DB, "min_range_prbs": alarm_monitor.MIN_RANGE_PRBS,
+                    "rtwp_rise_db": alarm_monitor.RTWP_RISE_DB, "mean_iot_alarm_db": alarm_monitor.MEAN_IOT_ALARM_DB,
+                    "raise_after_s": alarm_monitor.RAISE_AFTER_S, "clear_after_s": alarm_monitor.CLEAR_AFTER_S},
+    }
+
+
+@app.post("/api/reset")
+async def reset():
+    """Back to a clean cell: interferer off, NOC stopped, closed loop off, blocklist cleared."""
+    if noc["stop"]:
+        noc["stop"].set()
+    monitor.auto_noc = False
+    shared.set_status(agent.agent_type, "paused")
+    await http.post(f"{INTERFERER}/interference", json={"enabled": False})
+    await agent.handle_command({"type": "clear_all_blocks"})
+    bus.emit("reset", {})
     return {"ok": True}
 
 

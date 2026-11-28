@@ -304,10 +304,10 @@ index 0000000..c7f8ebf
 +target_compile_definitions(ocudu_upper_phy PRIVATE OCUDU_HAS_PHY_TAP)
 diff --git a/plugins/prb_interference_tap/prb_interference_tap.cpp b/plugins/prb_interference_tap/prb_interference_tap.cpp
 new file mode 100644
-index 0000000..7daa620
+index 0000000..f6f57e3
 --- /dev/null
 +++ b/plugins/prb_interference_tap/prb_interference_tap.cpp
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,469 @@
 +// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 +// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 +//
@@ -428,7 +428,7 @@ index 0000000..7daa620
 +
 +  /// Adds one slot of measurements. \c ni_lin holds the per-PRB mean RE power of unoccupied PRBs (negative if the PRB
 +  /// was occupied); \c tot_lin the per-PRB mean RE power regardless of occupancy.
-+  void add_slot(slot_point slot, const std::array<float, MAX_NOF_PRBS>& ni_lin, const std::array<float, MAX_NOF_PRBS>& tot_lin, unsigned nof_occupied, bool quiet_path)
++  void add_slot(slot_point slot, const std::array<float, MAX_NOF_PRBS>& ni_lin, const std::array<float, MAX_NOF_PRBS>& tot_lin, const crb_bitmap& pusch_prbs, const crb_bitmap& ni_from_dmrs, unsigned nof_occupied, bool quiet_path)
 +  {
 +    std::lock_guard<std::mutex> lock(mutex);
 +    for (unsigned i = 0; i != nof_rb; ++i) {
@@ -436,8 +436,10 @@ index 0000000..7daa620
 +        ni_sum[i] += ni_lin[i];
 +        ni_max[i] = std::max(ni_max[i], ni_lin[i]);
 +        ++ni_cnt[i];
++        dmrs_cnt[i] += ni_from_dmrs.test(i) ? 1 : 0;
 +      }
 +      tot_sum[i] += tot_lin[i];
++      pusch_cnt[i] += pusch_prbs.test(i) ? 1 : 0;
 +    }
 +    ++nof_slots;
 +    nof_quiet += quiet_path ? 1 : 0;
@@ -457,6 +459,8 @@ index 0000000..7daa620
 +    ni_max.fill(0);
 +    ni_cnt.fill(0);
 +    tot_sum.fill(0);
++    pusch_cnt.fill(0);
++    dmrs_cnt.fill(0);
 +    nof_slots    = 0;
 +    nof_quiet    = 0;
 +    occupied_sum = 0;
@@ -514,6 +518,20 @@ index 0000000..7daa620
 +      json += std::to_string(ni_cnt[i]);
 +      json += (i + 1 != nof_rb) ? "," : "";
 +    }
++    // Samples of N+I taken on the empty DM-RS REs inside a PUSCH allocation (subset of ni_samples).
++    json += "],\"ni_dmrs_samples\":[";
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      json += std::to_string(dmrs_cnt[i]);
++      json += (i + 1 != nof_rb) ? "," : "";
++    }
++    // Fraction of the processed UL slots in which each PRB carried PUSCH (the UL PRB usage map).
++    json += "],\"pusch_use\":[";
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      char b[16];
++      std::snprintf(b, sizeof(b), "%.3f", nof_slots ? static_cast<double>(pusch_cnt[i]) / nof_slots : 0.0);
++      json += b;
++      json += (i + 1 != nof_rb) ? "," : "";
++    }
 +    json += "]}";
 +    if (sock >= 0) {
 +      ::sendto(sock, json.data(), json.size(), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
@@ -532,6 +550,8 @@ index 0000000..7daa620
 +  std::array<float, MAX_NOF_PRBS>       ni_max;
 +  std::array<unsigned, MAX_NOF_PRBS>    ni_cnt;
 +  std::array<double, MAX_NOF_PRBS>      tot_sum;
++  std::array<unsigned, MAX_NOF_PRBS>    pusch_cnt;
++  std::array<unsigned, MAX_NOF_PRBS>    dmrs_cnt;
 +  unsigned                              nof_slots    = 0;
 +  unsigned                              nof_quiet    = 0;
 +  uint64_t                              occupied_sum = 0;
@@ -556,6 +576,9 @@ index 0000000..7daa620
 +    if (!cur_slot.valid() || cur_slot != slot || symbol == 0) {
 +      cur_slot = slot;
 +      occupied.reset();
++      pusch_prbs.reset();
++      dmrs_empty_prbs.reset();
++      dmrs_syms.reset();
 +      srs_present = false;
 +    }
 +
@@ -563,6 +586,28 @@ index 0000000..7daa620
 +      const auto& c = pdu.common;
 +      const crb_bitmap mask  = c.freq_alloc.get_crb_mask(c.bwp_start_rb, c.bwp_size_rb);
 +      const unsigned   guard = agg->guard_prbs();
++      mask.for_each(0, mask.size(), [this](std::size_t i) {
++        if (i < pusch_prbs.size()) {
++          pusch_prbs.set(i);
++        }
++      });
++      // DM-RS type 1 with both CDM groups left without data: the REs of CDM group 1 (odd subcarriers) carry no
++      // signal from single-port / CDM-group-0 transmissions, so they hold only noise plus interference. This
++      // measures N+I inside the PRBs the UE is scheduled on.
++      if (const auto* d = std::get_if<pusch_processor::dmrs_configuration>(&c.dmrs)) {
++        if (d->dmrs == dmrs_config_type::type1 && d->nof_cdm_groups_without_data == 2) {
++          mask.for_each(0, mask.size(), [this](std::size_t i) {
++            if (i < dmrs_empty_prbs.size()) {
++              dmrs_empty_prbs.set(i);
++            }
++          });
++          for (unsigned l = 0; l != c.dmrs_symbol_mask.size(); ++l) {
++            if (c.dmrs_symbol_mask.test(l)) {
++              dmrs_syms.set(l);
++            }
++          }
++        }
++      }
 +      // Mark the allocation plus a guard band on each side: the UE's in-band emission next to its PUSCH would
 +      // otherwise be counted as interference on the adjacent (unscheduled) PRBs.
 +      mask.for_each(0, mask.size(), [this, guard](std::size_t i) {
@@ -615,6 +660,9 @@ index 0000000..7daa620
 +      return;
 +    }
 +    occupied.reset();
++    pusch_prbs.reset();
++    dmrs_empty_prbs.reset();
++    dmrs_syms.reset();
 +    srs_present = false;
 +    measure(grid_reader, slot, true);
 +    cur_slot = {};
@@ -651,6 +699,34 @@ index 0000000..7daa620
 +    }
 +    const float norm = 1.0F / static_cast<float>(nof_ports * last_sym * NOF_SUBCARRIERS_PER_RB);
 +
++    // N+I on the empty DM-RS REs (odd subcarriers of the DM-RS symbols) of the scheduled PRBs.
++    std::array<float, MAX_NOF_PRBS> dmrs_acc{};
++    unsigned                        nof_dmrs_res = 0;
++    if (dmrs_empty_prbs.any()) {
++      for (unsigned port = 0; port != nof_ports; ++port) {
++        for (unsigned l = 0; l != nof_syms; ++l) {
++          if (!dmrs_syms.test(l)) {
++            continue;
++          }
++          span<const cbf16_t> view = grid.get_view(port, l);
++          for (unsigned rb = 0; rb != nof_rb; ++rb) {
++            if (!dmrs_empty_prbs.test(rb)) {
++              continue;
++            }
++            float e = 0;
++            for (unsigned k = 1; k < NOF_SUBCARRIERS_PER_RB; k += 2) {
++              cf_t v = to_cf(view[rb * NOF_SUBCARRIERS_PER_RB + k]);
++              e += v.real() * v.real() + v.imag() * v.imag();
++            }
++            dmrs_acc[rb] += e;
++          }
++          nof_dmrs_res += (port == 0) ? NOF_SUBCARRIERS_PER_RB / 2 : 0;
++        }
++      }
++    }
++    const float dmrs_norm = nof_dmrs_res ? 1.0F / static_cast<float>(nof_ports * nof_dmrs_res) : 0.0F;
++    crb_bitmap  ni_from_dmrs(MAX_NOF_PRBS);
++
 +    std::array<float, MAX_NOF_PRBS> ni_lin;
 +    std::array<float, MAX_NOF_PRBS> tot_lin;
 +    ni_lin.fill(-1);
@@ -658,18 +734,25 @@ index 0000000..7daa620
 +    unsigned nof_occ = 0;
 +    for (unsigned rb = 0; rb != nof_rb; ++rb) {
 +      tot_lin[rb] = acc[rb] * norm;
-+      if (occupied.test(rb)) {
-+        ++nof_occ;
-+      } else {
++      if (!occupied.test(rb)) {
 +        ni_lin[rb] = acc[rb] * norm;
++      } else {
++        ++nof_occ;
++        if (nof_dmrs_res && dmrs_empty_prbs.test(rb)) {
++          ni_lin[rb] = dmrs_acc[rb] * dmrs_norm;
++          ni_from_dmrs.set(rb);
++        }
 +      }
 +    }
-+    agg->add_slot(slot, ni_lin, tot_lin, nof_occ, quiet_path);
++    agg->add_slot(slot, ni_lin, tot_lin, pusch_prbs, ni_from_dmrs, nof_occ, quiet_path);
 +  }
 +
 +  std::shared_ptr<prb_ni_aggregator> agg;
 +  slot_point                         cur_slot;
-+  crb_bitmap                         occupied = crb_bitmap(MAX_NOF_PRBS);
++  crb_bitmap                         occupied        = crb_bitmap(MAX_NOF_PRBS);
++  crb_bitmap                         pusch_prbs      = crb_bitmap(MAX_NOF_PRBS);
++  crb_bitmap                         dmrs_empty_prbs = crb_bitmap(MAX_NOF_PRBS);
++  symbol_slot_mask                   dmrs_syms       = symbol_slot_mask(MAX_NSYMB_PER_SLOT);
 +  bool                               srs_present = false;
 +};
 +

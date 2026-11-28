@@ -36,7 +36,7 @@ HERE = Path(__file__).resolve().parent
 CONFIG = {
     "decision_interval_s": float(os.environ.get("PRB_AGENT_INTERVAL", "20")),
     "state_check_interval_s": 1.0,
-    "kpm_window_s": 10.0,
+    "kpm_window_s": 6.0,          # short, so a stale (pre-change) window does not drive the decision
     "iot_threshold_db": 12.0,     # PRB counted as interfered when N+I rises this much over its baseline
     "settle_s": 8.0,               # wait before verifying a change
     "max_block_fraction": 0.4,     # guardrail: never block more than 40% of the UL PRBs
@@ -47,12 +47,13 @@ DEFAULT_INTENT = ("Protect uplink quality: keep PUSCH off PRBs with strong uplin
                   "PRBs as soon as the interference is gone so that capacity is not wasted.")
 
 
-def _fmt_prb_profile(prb: dict, bin_size: int = 2, key: str = "ni_dbm") -> str:
-    vals = prb.get(key) or prb.get("ni_dbm") or []
+def _fmt_prb_profile(prb: dict, bin_size: int = 2, key: str = "ni_dbm", scale: float = 1.0) -> str:
+    vals = prb.get(key) or []
     parts = []
     for s in range(0, len(vals), bin_size):
         chunk = [v for v in vals[s:s + bin_size] if v is not None]
-        parts.append(f"{s}-{min(s + bin_size, len(vals)) - 1}:{round(sum(chunk) / len(chunk)) if chunk else 'na'}")
+        parts.append(f"{s}-{min(s + bin_size, len(vals)) - 1}:"
+                     f"{round(scale * sum(chunk) / len(chunk)) if chunk else 'na'}")
     return " ".join(parts)
 
 
@@ -69,14 +70,19 @@ class PRBInterferenceAgent(BaseAgent):
         self.last_decision_t = 0.0
         self.current_ul_block = []
         self.decisions = []
+        self.mcp_tools = []
 
     # ------------------------------------------------------------------ loop
     async def call_tool(self, name: str, args: dict) -> str:
         """Call an MCP tool through the worker task; returns the text content."""
         await asyncio.wait_for(self.connected.wait(), 30)
         fut = asyncio.get_running_loop().create_future()
+        self.emit("agent_tool_call", {"agent": self.agent_type, "name": name, "arguments": args})
         await self._mcp_q.put((name, args, fut))
-        return await fut
+        res = await fut
+        self.emit("agent_tool_result", {"agent": self.agent_type, "name": name,
+                                        "result": res if len(res) < 4000 else res[:4000] + " ..."})
+        return res
 
     async def _mcp_worker(self):
         while True:
@@ -94,6 +100,8 @@ class PRBInterferenceAgent(BaseAgent):
                     # (ping is not implemented by every MCP server version; listing the tools checks the link)
                     tools = await self.client.list_tools()
                     print(f"[PRB-Interference Agent] MCP connected: {[t.name for t in tools]}", flush=True)
+                    self.mcp_tools = [{"name": t.name, "description": t.description, "input_schema": getattr(t, "input_schema", None)}
+                                      for t in tools]
                     worker = asyncio.create_task(self._mcp_worker())
                     self.connected.set()
                     try:
@@ -159,6 +167,10 @@ Per-PRB UL interference over thermal (IoT = N+I rise over the per-PRB clean base
 {prb.get('window_s')} s, dB (PRB range:value):
 {_fmt_prb_profile(prb, key='iot_db')}
 PRB ranges with IoT above {prb.get('threshold_db')} dB: {json.dumps(prb.get('elevated_ranges_detail'))}
+Where the UE's PUSCH is scheduled: % of UL slots each PRB carries PUSCH (PRB range:%):
+{_fmt_prb_profile(prb, bin_size=4, key='pusch_use', scale=100) if prb.get('pusch_use') else 'n/a'}
+PRBs carrying PUSCH per UL slot (average): {prb.get('ul_prbs_used_avg')}; share of the UE's PUSCH PRBs that sit on
+PRBs with IoT above the threshold: {prb.get('ue_on_interfered_pct')}%
 Noise floor (median N+I over PRBs): {prb.get('noise_floor_dbm_per_prb')} dBm/PRB, RTWP (total UL N+I): {prb.get('rtwp_dbm')} dBm
 
 UE KPIs (last {snap.get('window_s')} s): {json.dumps(ues)}
@@ -217,25 +229,27 @@ Answer with reasoning in plain text, then a final JSON object:
             intent = self.state.get_intent(self.agent_type) or DEFAULT_INTENT
             await self._sync_blocklist()
             before = await self._snapshot()
-            self.emit("agent_thinking", {"agent": self.agent_type, "trigger": trigger, "request": request})
+            messages = self._prompt(before, intent, request)
+            self.emit("agent_thinking", {"agent": self.agent_type, "trigger": trigger, "request": request,
+                                         "system": messages[0]["content"], "user": messages[1]["content"]})
             t0 = time.time()
-            out = await llm.chat(self._prompt(before, intent, request), temperature=0.2, max_tokens=6000)
+            out = await llm.chat(messages, temperature=0.2, max_tokens=6000)
             decision = llm.last_json_object(out["content"]) or {"action": "keep", "reasoning": "unparseable answer"}
             ranges, notes = self._guardrails(decision)
             changed = ranges != self.current_ul_block
-            tool_result = "no change"
-            if changed:
-                tool_result = await self.call_tool("set_ul_prb_blocklist", {
-                    "ranges": ranges, "reasoning": decision.get("reasoning", "")})
-                self.current_ul_block = ranges
             record = {
                 "time": time.strftime("%H:%M:%S"), "t": time.time(), "trigger": trigger, "request": request,
                 "intent": intent, "llm_seconds": round(time.time() - t0, 1), "reasoning": out["reasoning"],
                 "answer": out["content"], "decision": decision, "guardrail_notes": notes,
-                "applied_ranges": ranges, "changed": changed, "tool_result": tool_result,
+                "applied_ranges": ranges, "changed": changed, "tool_result": "pending" if changed else "no change",
                 "before": _kpi_brief(before),
             }
+            # decision first, then the action it causes (keeps the message flow in causal order)
             self.emit("agent_decision", record)
+            if changed:
+                record["tool_result"] = await self.call_tool("set_ul_prb_blocklist", {
+                    "ranges": ranges, "reasoning": decision.get("reasoning", "")})
+                self.current_ul_block = ranges
             if changed:
                 await asyncio.sleep(CONFIG["settle_s"])
                 after = await self._snapshot()

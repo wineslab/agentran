@@ -149,6 +149,11 @@ class State:
                 ranges[-1][1] = i + 1
             else:
                 ranges.append([i, i + 1])
+        # UL PRB usage map from the tap: fraction of UL slots each PRB carried PUSCH (where the UE is scheduled).
+        uses = [r["pusch_use"] for r in reps if r.get("pusch_use")]
+        use = [round(statistics.mean(u[i] for u in uses), 3) for i in range(n)] if uses else None
+        use_tot = sum(use) if use else 0
+        on_elev = sum(use[i] for i in elevated) if use else 0
         lin = [10 ** (v / 10) for v in valid]
         rtwp = 10 * __import__("math").log10(sum(lin) * n / len(lin))
         return {
@@ -168,7 +173,12 @@ class State:
                  "max_iot_db": round(max(iot[a:b]), 1)} for a, b in ranges
             ],
             "baseline": "per-PRB learned" if self.baseline else "cell-wide median",
-            "mean_iot_db": round(statistics.mean(v for v in iot if v is not None), 2),
+            # carrier-average rise; PRBs below their baseline (UE spurs absent this time) count as 0 dB
+            "mean_iot_db": round(statistics.mean(max(0.0, v) for v in iot if v is not None), 2),
+            "pusch_use": use,
+            "ul_prbs_used_avg": round(use_tot, 1),  # average PRBs per UL slot carrying PUSCH
+            # share of the UE's PUSCH PRBs that sit on interfered PRBs (what drags its SINR / MCS down)
+            "ue_on_interfered_pct": round(100 * on_elev / use_tot, 1) if use_tot else None,
             "ni_dbm": avg,
             "iot_db": iot,
             "avg_occupied_prbs": round(statistics.mean(r.get("avg_occupied_prbs", 0) for r in reps), 1),
@@ -249,6 +259,7 @@ class State:
             prb.append({"t": round(t, 2), "ni_dbm": r["ni_dbm"],
                         "iot_db": [None if v is None or b is None else round(v - b, 1)
                                    for v, b in zip(r["ni_dbm"], base)] if base else None,
+                        "pusch_use": r.get("pusch_use"),
                         "rtwp_dbm": round(10 * __import__("math").log10(
                             sum(10 ** (v / 10) for v in vals) * r["nof_prb"] / len(vals)), 2) if vals else None})
         return {"kpm": kpm, "prb": prb}

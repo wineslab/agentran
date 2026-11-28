@@ -56,7 +56,7 @@ expert_phy:
   enable_phy_tap: true
   # Per-PRB UL noise+interference counter (plugins/prb_interference_tap). cal_db maps dBFS to the dBm scale shown
   # in the demo (clean floor around -118 dBm/PRB).
-  phy_tap_arguments: "udp=127.0.0.1:55555,period_ms=500,cal_db=0,guard=6"
+  phy_tap_arguments: "udp=127.0.0.1:55555,period_ms=500,cal_db=0,guard=2"
 
 remote_control:
   enabled: true

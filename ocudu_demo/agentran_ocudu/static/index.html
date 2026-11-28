@@ -3,272 +3,143 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentRAN × oCUDU × NOC</title>
-<style>
-:root{
-  --bg:#0d1117;--panel:#151b23;--panel2:#1b232d;--line:#2a3441;--text:#e6edf3;--muted:#8b98a8;
-  --accent:#76b900;--accent2:#3fb0ff;--warn:#f0a020;--bad:#ff5a5a;--ok:#3fcf7f;--block:#a78bfa;
-  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);background:#0a0e13;flex-wrap:wrap}
-header h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
-header h1 span{color:var(--accent)}
-.pills{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
-.pill{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:var(--panel)}
-.pill.ok{color:var(--ok);border-color:#24553a}.pill.bad{color:var(--bad);border-color:#5a2a2a}.pill.warn{color:var(--warn);border-color:#5a4520}
-main{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(320px,1fr);gap:14px;padding:14px 20px}
-@media (max-width:1100px){main{grid-template-columns:1fr}}
-.col{display:flex;flex-direction:column;gap:14px;min-width:0}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-width:0}
-.card h2{font-size:13px;margin:0 0 8px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.6px;display:flex;align-items:center;gap:8px}
-.card h2 .sub{text-transform:none;letter-spacing:0;font-weight:400}
-canvas{width:100%;display:block}
-.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:8px}
-@media (max-width:700px){.kpis{grid-template-columns:repeat(2,1fr)}}
-.kpi{background:var(--panel2);border-radius:8px;padding:8px 10px}
-.kpi .v{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums}
-.kpi .l{font-size:11px;color:var(--muted)}
-.kpi .b{font-size:11px;color:var(--muted)}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
-label{font-size:12px;color:var(--muted)}
-input[type=number]{width:64px;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:4px 6px}
-button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:6px 12px;cursor:pointer;font-size:13px}
-button:hover{border-color:var(--accent2)}
-button.primary{background:var(--accent);color:#0b0f05;border-color:var(--accent);font-weight:650}
-button.danger{border-color:#6a2b2b;color:#ffb3b3}
-button:disabled{opacity:.45;cursor:default}
-.toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer}
-.alarm{border-radius:8px;padding:8px 10px;background:var(--panel2);font-size:13px}
-.alarm.MAJOR{border-left:4px solid var(--bad)}.alarm.MINOR{border-left:4px solid var(--warn)}.alarm.none{border-left:4px solid var(--ok)}
-.mono{font-family:var(--mono);font-size:12px}
-.log{max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:8px}
-.dec{background:var(--panel2);border-radius:8px;padding:8px 10px;font-size:13px}
-.dec .h{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.tag{font-size:11px;padding:1px 7px;border-radius:999px;background:#25303d;color:var(--muted)}
-.tag.block{background:#2d2550;color:#cbb8ff}.tag.clear{background:#173a29;color:#8fe7b5}.tag.keep{background:#2a2f36}
-details summary{cursor:pointer;color:var(--accent2);font-size:12px;margin-top:4px}
-details pre,.pre{white-space:pre-wrap;word-break:break-word;font-family:var(--mono);font-size:12px;color:#c9d4df;background:#0f141a;border-radius:6px;padding:8px;margin:6px 0 0;max-height:300px;overflow:auto}
-#trace{display:flex;flex-direction:column;gap:10px;max-height:760px;overflow:auto}
-.turn{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#121820}
-.turn .th{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
-.call{margin-top:6px;border-left:3px solid var(--accent2);padding-left:8px}
-.call .n{font-family:var(--mono);font-size:12.5px;color:var(--accent2)}
-.call.handover{border-left-color:var(--block)}
-.call.handover .n{color:var(--block)}
-.final{border:1px solid #24553a;background:#0f1f17;border-radius:8px;padding:10px}
-.code{font-size:16px;font-weight:700;color:var(--ok)}
-.flow{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--muted)}
-.flow b{color:var(--text);font-weight:600}
-.flow .arr{color:var(--accent)}
-.legend{display:flex;gap:12px;font-size:11px;color:var(--muted);flex-wrap:wrap}
-.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
-.spin{display:inline-block;width:10px;height:10px;border:2px solid var(--accent2);border-right-color:transparent;border-radius:50%;animation:s 1s linear infinite}
-@keyframes s{to{transform:rotate(360deg)}}
-</style>
+<title>Agentic RAN Interference</title>
+<link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<header>
-  <h1><span>AgentRAN</span> × oCUDU × NOC Reasoning</h1>
-  <div class="flow"><b>oCUDU gNB</b><span class="arr">→</span>counters<span class="arr">→</span><b>Alarm</b><span class="arr">→</span><b>NOC agent</b> (SOP + Nemotron)<span class="arr">→</span>intent<span class="arr">→</span><b>AgentRAN</b><span class="arr">→</span>PRB blocklist<span class="arr">→</span><b>oCUDU scheduler</b></div>
-  <div class="pills">
-    <span class="pill" id="p-ue">UE —</span>
-    <span class="pill" id="p-shim">E2 shim —</span>
-    <span class="pill" id="p-llm">LLM —</span>
-    <span class="pill" id="p-alarm">Alarm —</span>
-  </div>
-</header>
-<main>
-  <div class="col">
-    <section class="card">
-      <h2>Uplink KPIs <span class="sub" id="kpi-sub"></span></h2>
-      <div class="kpis">
-        <div class="kpi"><div class="l">UL SINR</div><div class="v" id="k-sinr">—</div><div class="b" id="kb-sinr"></div></div>
-        <div class="kpi"><div class="l">UL BLER</div><div class="v" id="k-bler">—</div><div class="b" id="kb-bler"></div></div>
-        <div class="kpi"><div class="l">UL MCS</div><div class="v" id="k-mcs">—</div><div class="b" id="kb-mcs"></div></div>
-        <div class="kpi"><div class="l">UL throughput</div><div class="v" id="k-thp">—</div><div class="b" id="kb-thp"></div></div>
+
+<!-- ============================================================ OVERVIEW -->
+<section class="page" id="p-ov">
+  <header class="top">
+    <div>
+      <div class="title">Agentic RAN · uplink interference self-healing</div>
+      <div class="subtitle">oCUDU 5G SA gNB · NeMo-Skills NOC reasoning agent · AgentRAN PRB agent · Nemotron-3-Nano on local vLLM</div>
+    </div>
+    <div class="pills">
+      <div class="pill" id="pl-cell"><div class="k">Cell uplink</div><div class="v">—</div></div>
+      <div class="pill" id="pl-alarm"><div class="k">Alarm</div><div class="v">—</div></div>
+      <div class="pill" id="pl-noc"><div class="k">NOC incident</div><div class="v">—</div></div>
+      <div class="pill" id="pl-ar"><div class="k">AgentRAN</div><div class="v">—</div></div>
+    </div>
+    <div class="clock"><i class="dot"></i><span></span></div>
+  </header>
+
+  <div class="ov">
+    <!-- scenario / controls -->
+    <div class="panel scen">
+      <h2>Scenario</h2>
+      <div class="step" id="st-1"><div class="sh"><b>1</b>Clean baseline</div>
+        <div class="sd" id="sd-1">Learn every PRB's noise floor with the interferer off.</div>
+        <div class="row"><button id="b-base">Capture baseline</button></div></div>
+      <div class="step" id="st-2"><div class="sh"><b>2</b>Inject interference</div>
+        <div class="sd">Narrowband jammer on UL PRBs (channel emulator).</div>
+        <div class="row">PRB <input id="i-start" type="number" value="20" min="0" max="105"> to <input id="i-stop" type="number" value="35" min="0" max="105"></div>
+        <div class="row" style="margin-top:4px">INR <input id="i-inr" type="number" value="25" min="0" max="40"> dB
+          <button id="b-jam" class="danger">Jammer ON</button></div></div>
+      <div class="step" id="st-3"><div class="sh"><b>3</b>Detect &amp; diagnose</div>
+        <div class="sd">Alarm → NOC reasoning agent works the incident with the recipe SOP.</div>
+        <label class="chk"><input type="checkbox" id="c-auto"> auto-run NOC agent on alarm</label>
+        <div class="row" style="margin-top:4px"><button id="b-noc" class="primary">Run NOC agent</button><button id="b-nocstop">Stop</button></div></div>
+      <div class="step" id="st-4"><div class="sh"><b>4</b>Mitigate &amp; supervise</div>
+        <div class="sd">AgentRAN blocks the interfered PRBs in the scheduler, verifies, releases them later.</div>
+        <div class="row"><button id="b-loop">Closed loop: off</button><button id="b-eval">Evaluate now</button><button id="b-clear">Clear blocks</button></div></div>
+      <div class="row" style="margin-top:6px"><button id="b-reset">Reset demo</button><a href="#/flow" class="note" style="margin-left:auto">message flow ›</a></div>
+      <div class="story" id="story">Loading…</div>
+    </div>
+
+    <!-- center: PRB view + KPI trends -->
+    <div class="center">
+      <div class="panel flexcol">
+        <div class="phead"><h2>Uplink PRBs</h2><span class="note">106 PRBs · 20 MHz · band n3</span>
+          <span class="legend push"><span><i style="background:#fb7185"></i>IoT &gt; 12 dB</span><span><i style="background:#22c3d6"></i>IoT</span>
+          <span><i style="background:#4ade80"></i>UE PUSCH usage</span><span><i style="background:rgba(192,132,252,.35)"></i>blocked by AgentRAN</span></span></div>
+        <div class="chartbox"><canvas id="c-prb"></canvas></div>
       </div>
-      <canvas id="c-kpi" height="230"></canvas>
-      <div class="legend"><span><i class="sw" style="background:var(--accent2)"></i>UL SINR (dB)</span><span><i class="sw" style="background:var(--bad)"></i>UL BLER (%)</span><span><i class="sw" style="background:var(--warn)"></i>UL MCS</span><span><i class="sw" style="background:var(--ok)"></i>UL Mbps ×2</span><span><i class="sw" style="background:var(--block)"></i>event</span></div>
-    </section>
-    <section class="card">
-      <h2>UL interference over thermal per PRB <span class="sub">counter from the oCUDU PHY tap (N+I on unscheduled REs, rise over per-PRB baseline)</span></h2>
-      <canvas id="c-prb" height="210"></canvas>
-      <div class="legend"><span><i class="sw" style="background:var(--accent2)"></i>IoT (dB)</span><span><i class="sw" style="background:var(--bad)"></i>IoT &gt; 12 dB</span><span><i class="sw" style="background:rgba(167,139,250,.35)"></i>blocked for PUSCH by AgentRAN</span></div>
-    </section>
-    <section class="card">
-      <h2>Waterfall <span class="sub">IoT per PRB, last 3 min (time ↓)</span></h2>
-      <canvas id="c-wf" height="170"></canvas>
-    </section>
-    <section class="card">
-      <h2>NOC reasoning agent <span class="sub" id="noc-sub">recipe: noc-reasoning-agent · SOP ran_interference_mitigation · tools answered from live counters</span></h2>
-      <div id="trace"><div class="mono" style="color:var(--muted)">No NOC session yet. Raise the interference, wait for the alarm, then run the NOC agent.</div></div>
-    </section>
+      <div class="panel flexcol">
+        <div class="phead"><h2>Last 3 minutes per PRB</h2><span class="note">time runs down · newest at the bottom</span></div>
+        <div class="wfrow">
+          <div><div class="lbl">Interference over thermal (dB)</div><div class="chartbox"><canvas id="c-wf-iot"></canvas></div></div>
+          <div><div class="lbl">Where the UE is scheduled (PUSCH usage)</div><div class="chartbox"><canvas id="c-wf-use"></canvas></div></div>
+        </div>
+      </div>
+      <div class="panel flexcol">
+        <div class="phead"><h2>UE uplink over time</h2><span class="note">last 3 min</span>
+          <span class="legend push"><span><i style="background:#22c3d6"></i>SINR dB</span><span><i style="background:#fbbf24"></i>MCS</span>
+          <span><i style="background:#fb7185"></i>BLER %</span><span><i style="background:#4ade80"></i>UL Mbps</span></span></div>
+        <div class="chartbox"><canvas id="c-kpi"></canvas></div>
+      </div>
+    </div>
+
+    <!-- right: architecture + activity -->
+    <div class="right">
+      <div class="panel arch">
+        <div class="phead"><h2>Architecture</h2><span class="note">click an agent for prompts, steps and messages</span></div>
+        <svg id="arch" viewBox="0 0 600 452" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
+      <div class="panel flexcol">
+        <div class="phead"><h2>What is happening</h2><span class="note">latest first · click for details</span></div>
+        <div class="acts" id="acts"></div>
+      </div>
+    </div>
+
+    <!-- KPI cards -->
+    <div class="cards" id="cards"></div>
   </div>
-  <div class="col">
-    <section class="card">
-      <h2>Scenario: external UL interferer</h2>
-      <div class="row"><label>PRB start <input id="i-a" type="number" value="20" min="0" max="105"></label>
-        <label>stop <input id="i-b" type="number" value="36" min="1" max="106"></label>
-        <label>INR dB <input id="i-inr" type="number" value="25" min="0" max="45"></label>
-        <label>duty <input id="i-dc" type="number" value="1" min="0.05" max="1" step="0.05"></label></div>
-      <div class="row"><button class="danger" id="b-jam">Interferer ON</button><button id="b-nojam">Interferer OFF</button>
-        <span class="mono" id="itf-state" style="color:var(--muted)"></span></div>
-      <div class="row"><button id="b-base" title="Learn the clean per-PRB N+I baseline (run with the interferer off)">Capture clean baseline</button></div>
-    </section>
-    <section class="card">
-      <h2>Fault management</h2>
-      <div class="alarm none" id="alarm">No active alarm</div>
-      <div class="row"><button class="primary" id="b-noc">Run NOC agent</button><button id="b-nocstop">Stop</button>
-        <label class="toggle"><input type="checkbox" id="t-auto"> auto-run on alarm</label></div>
-    </section>
-    <section class="card">
-      <h2>AgentRAN · PRB interference agent <span class="sub" id="ag-sub"></span></h2>
-      <div class="row"><label class="toggle"><input type="checkbox" id="t-loop"> closed loop</label>
-        <button id="b-eval">Evaluate now</button><button id="b-clear">Clear blocks</button></div>
-      <div class="mono" id="ag-intent" style="color:var(--muted);margin:4px 0"></div>
-      <div class="row mono">UL blocklist: <b id="ag-block">[]</b></div>
-      <div class="log" id="ag-log"></div>
-    </section>
+</section>
+
+<!-- ============================================================ NOC AGENT -->
+<section class="page" id="p-noc">
+  <header class="top">
+    <a class="back" href="#/">←</a>
+    <div><div class="title">NOC reasoning agent</div>
+      <div class="subtitle" id="noc-sub">NeMo-Skills noc-reasoning-agent recipe: prompt, 17 tools and SOP reused as-is · tools answered from the live network</div></div>
+    <div class="pills"><div class="pill" id="noc-pl"><div class="k">Session</div><div class="v">—</div></div></div>
+    <a href="#/agentran"><button>AgentRAN ›</button></a><a href="#/flow"><button>Message flow ›</button></a>
+  </header>
+  <div class="sessions" id="noc-sessions"></div>
+  <div class="cols cols3">
+    <div class="panel scroll" id="noc-in"></div>
+    <div class="panel scroll" id="noc-steps"></div>
+    <div class="panel scroll" id="noc-side"></div>
   </div>
-</main>
-<script>
-const $ = id => document.getElementById(id);
-const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-let ST = null, EVENTS = [];
-const post = (u, b) => fetch(u, {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(b||{})}).then(r=>r.json());
-const fmt = (v, d=1) => v===null||v===undefined ? '—' : (+v).toFixed(d);
-const esc = s => String(s??'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+</section>
 
-function setupCanvas(c){ const r=c.getBoundingClientRect(), dpr=window.devicePixelRatio||1;
-  const h=+c.getAttribute('height'); c.width=r.width*dpr; c.height=h*dpr; const g=c.getContext('2d'); g.scale(dpr,dpr); return [g,r.width,h]; }
+<!-- ============================================================ AGENTRAN -->
+<section class="page" id="p-ar">
+  <header class="top">
+    <a class="back" href="#/">←</a>
+    <div><div class="title">AgentRAN PRB interference agent</div>
+      <div class="subtitle">AgentRAN BaseAgent + SharedState · Nemotron decides the UL PRB blocklist · guardrails · MCP tools → oCUDU scheduler</div></div>
+    <div class="pills"><div class="pill" id="ar-pl"><div class="k">Mode</div><div class="v">—</div></div></div>
+    <a href="#/noc"><button>NOC agent ›</button></a><a href="#/flow"><button>Message flow ›</button></a>
+  </header>
+  <div class="cols cols3">
+    <div class="panel scroll" id="ar-in"></div>
+    <div class="panel scroll" id="ar-steps"></div>
+    <div class="panel scroll" id="ar-side"></div>
+  </div>
+</section>
 
-function drawPRB(){
-  const c=$('c-prb'); const [g,W,H]=setupCanvas(c);
-  const p=ST?.snapshot?.prb_interference; if(!p||!p.iot_db){g.fillStyle=css('--muted');g.fillText('waiting for PRB counters…',10,20);return;}
-  const iot=p.iot_db, n=iot.length, L=34, B=22, T=8, w=(W-L-6)/n, lo=-5, hi=35;
-  const y=v=>T+(H-T-B)*(1-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo));
-  g.strokeStyle=css('--line'); g.fillStyle=css('--muted'); g.font='11px system-ui'; g.lineWidth=1;
-  for(let v=0; v<=30; v+=10){ g.beginPath(); g.moveTo(L,y(v)); g.lineTo(W,y(v)); g.stroke(); g.fillText(v+' dB',2,y(v)+4); }
-  const blk=(ST.blocklist?.ul)||[];
-  g.fillStyle='rgba(167,139,250,.22)';
-  blk.forEach(([a,b])=>g.fillRect(L+a*w,T,(b-a)*w,H-T-B));
-  g.setLineDash([4,3]); g.strokeStyle=css('--bad'); g.beginPath(); g.moveTo(L,y(12)); g.lineTo(W,y(12)); g.stroke(); g.setLineDash([]);
-  for(let i=0;i<n;i++){ const v=iot[i]; if(v===null) continue; g.fillStyle = v>12?css('--bad'):css('--accent2');
-    const y0=y(0), y1=y(v); g.fillRect(L+i*w+0.5, Math.min(y0,y1), Math.max(1,w-1), Math.abs(y1-y0)||1); }
-  g.fillStyle=css('--muted'); for(let i=0;i<=n;i+=10) g.fillText(i, L+i*w-4, H-6);
-  g.fillText('PRB', W-26, H-6);
-}
+<!-- ============================================================ MESSAGE FLOW -->
+<section class="page" id="p-flow">
+  <header class="top">
+    <a class="back" href="#/">←</a>
+    <div><div class="title">Message flow</div>
+      <div class="subtitle">Every message between the network, the counters, the agents and the LLM · click a message for its payload</div></div>
+    <div class="pills"><label class="chk"><input type="checkbox" id="flow-tools" checked> tool results</label><label class="chk"><input type="checkbox" id="flow-reads"> routine closed-loop reads</label></div>
+  </header>
+  <div class="cols" style="grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)">
+    <div class="panel scroll" id="flow-seq"></div>
+    <div class="panel scroll" id="flow-detail"><div class="empty">Click a message to see its payload.</div></div>
+  </div>
+</section>
 
-function heat(v){ // IoT dB -> colour
-  const t=Math.max(0,Math.min(1,(v+2)/30));
-  const stops=[[13,17,23],[25,60,110],[63,176,255],[240,160,32],[255,90,90]];
-  const x=t*(stops.length-1), i=Math.floor(x), f=x-i, a=stops[i], b=stops[Math.min(i+1,stops.length-1)];
-  return `rgb(${a.map((c,k)=>Math.round(c+(b[k]-c)*f)).join(',')})`;
-}
-function drawWF(){
-  const c=$('c-wf'); const [g,W,H]=setupCanvas(c); const rows=(ST?.history?.prb||[]).filter(r=>r.iot_db);
-  if(!rows.length){g.fillStyle=css('--muted');g.fillText('no history yet (capture a baseline)',10,20);return;}
-  const n=rows[rows.length-1].iot_db.length, L=34, w=(W-L-6)/n, rh=H/Math.max(rows.length,1);
-  rows.forEach((r,j)=>{ const yy=j*rh; r.iot_db.forEach((v,i)=>{ if(v===null) return; g.fillStyle=heat(v); g.fillRect(L+i*w, yy, Math.ceil(w), Math.ceil(rh)); }); });
-  g.fillStyle=css('--muted'); g.font='11px system-ui'; g.fillText('-3m',2,10); g.fillText('now',2,H-4);
-  (ST.blocklist?.ul||[]).forEach(([a,b])=>{ g.strokeStyle=css('--block'); g.lineWidth=2; g.strokeRect(L+a*w, H-10, (b-a)*w, 8); });
-}
-
-function drawKPI(){
-  const c=$('c-kpi'); const [g,W,H]=setupCanvas(c); const k=(ST?.history?.kpm||[]).filter(r=>r.nof_ues>0);
-  if(k.length<2){g.fillStyle=css('--muted');g.fillText('waiting for UE metrics…',10,20);return;}
-  const t0=k[0].t, t1=k[k.length-1].t, L=30, R=8, T=8, B=18;
-  const x=t=>L+(W-L-R)*(t-t0)/Math.max(1,t1-t0), y=v=>T+(H-T-B)*(1-Math.max(0,Math.min(60,v))/60);
-  g.strokeStyle=css('--line'); g.fillStyle=css('--muted'); g.font='11px system-ui';
-  for(let v=0; v<=60; v+=20){ g.beginPath(); g.moveTo(L,y(v)); g.lineTo(W-R,y(v)); g.stroke(); g.fillText(v,4,y(v)+4); }
-  EVENTS.filter(e=>e.t>=t0 && ['agent_decision','alarm_raised','alarm_cleared','interferer','noc_handover'].includes(e.type)).forEach(e=>{
-    g.strokeStyle=css('--block'); g.globalAlpha=.6; g.beginPath(); g.moveTo(x(e.t),T); g.lineTo(x(e.t),H-B); g.stroke(); g.globalAlpha=1;
-    g.fillStyle=css('--block'); const lab={agent_decision:'AgentRAN',alarm_raised:'alarm',alarm_cleared:'clear',interferer:'jam',noc_handover:'NOC→RAN'}[e.type];
-    g.fillText(lab, x(e.t)+2, T+10); });
-  const line=(key,col,scale=1)=>{ g.strokeStyle=col; g.lineWidth=1.8; g.beginPath(); let s=false;
-    k.forEach(r=>{ const v=r[key]; if(v===null||v===undefined){s=false;return;} const px=x(r.t), py=y(v*scale); s?g.lineTo(px,py):g.moveTo(px,py); s=true; }); g.stroke(); };
-  line('ul_sinr_db',css('--accent2')); line('ul_bler_pct',css('--bad')); line('ul_mcs',css('--warn')); line('ul_brate_mbps',css('--ok'),2);
-  g.fillStyle=css('--muted'); g.fillText(`last ${Math.round(t1-t0)} s`, W-70, H-4);
-}
-
-function renderState(){
-  if(!ST) return;
-  const ues=Object.values(ST.snapshot?.ues||{}), u=ues[0]||{}, b=ST.baseline_kpis||{};
-  $('k-sinr').textContent=fmt(u.ul_sinr_db)+' dB'; $('kb-sinr').textContent='baseline '+fmt(b.ul_sinr_db);
-  $('k-bler').textContent=fmt(u.ul_bler_pct)+' %'; $('kb-bler').textContent='baseline '+fmt(b.ul_bler_pct);
-  $('k-mcs').textContent=fmt(u.ul_mcs,0); $('kb-mcs').textContent='baseline '+fmt(b.ul_mcs,0);
-  $('k-thp').textContent=fmt(u.ul_brate_mbps)+' Mbps'; $('kb-thp').textContent='baseline '+fmt(b.ul_brate_mbps);
-  $('k-bler').style.color = (u.ul_bler_pct>10)?css('--bad'):'';
-  $('kpi-sub').textContent = ues.length? `${ues.length} UE · cell PCI 1 · n3 20 MHz · 5 s average` : 'no UE attached';
-  const pu=$('p-ue'); pu.textContent = ues.length?'UE attached':'no UE'; pu.className='pill '+(ues.length?'ok':'bad');
-  const ps=$('p-shim'), sh=ST.shim||{}; const okS = sh.metrics_ws_connected && sh.seconds_since_prb_report<3;
-  ps.textContent='E2 shim '+(okS?'live':'stale'); ps.className='pill '+(okS?'ok':'bad');
-  const pl=$('p-llm'); pl.textContent=(ST.llm_ready?'LLM ':'LLM offline ')+(ST.model||''); pl.className='pill '+(ST.llm_ready?'ok':'bad');
-  const a=ST.alarm, pa=$('p-alarm');
-  pa.textContent = a? `${a.severity} ${a.id}` : 'no alarm'; pa.className='pill '+(a?(a.severity==='MAJOR'?'bad':'warn'):'ok');
-  const al=$('alarm'); al.className='alarm '+(a?a.severity:'none');
-  al.innerHTML = a? `<b>${esc(a.id)} · ${esc(a.name)}</b> <span class="tag">${a.severity}</span><div class="mono" style="margin-top:4px">${esc(a.text)}</div>` : 'No active alarm';
-  const it=ST.interferer?.settings?.interference;
-  if(it) $('itf-state').textContent = it.enabled? `ON PRB ${it.prb_start}-${it.prb_stop-1} · INR ${it.inr_db} dB${it.duty_cycle<1?' · duty '+it.duty_cycle:''}` : 'OFF';
-  $('t-auto').checked=ST.auto_noc; $('b-noc').disabled=ST.noc_running||!ST.llm_ready;
-  $('b-noc').innerHTML = ST.noc_running? '<span class="spin"></span> NOC agent running' : 'Run NOC agent';
-  const ag=ST.agent||{}; $('t-loop').checked = ag.status==='running';
-  $('ag-block').textContent=JSON.stringify(ST.blocklist?.ul||[]); $('ag-intent').textContent='intent: '+(ag.intent||'');
-  $('ag-sub').innerHTML = ag.busy? '<span class="spin"></span> deciding…' : (ag.status==='running'?'closed loop':'on demand');
-  drawPRB(); drawWF(); drawKPI();
-}
-
-async function poll(){ try{ ST = await (await fetch('/api/state')).json(); renderState(); }catch(e){} setTimeout(poll, 1000); }
-
-// ---------------- event stream: NOC trace + AgentRAN log
-let curTurn=null;
-function addTrace(html, cls){ const t=$('trace'); if(t.dataset.empty!=='0'){t.innerHTML='';t.dataset.empty='0';}
-  const d=document.createElement('div'); if(cls) d.className=cls; d.innerHTML=html; t.appendChild(d); t.scrollTop=t.scrollHeight; return d; }
-function onEvent(ev){
-  EVENTS.push(ev); if(EVENTS.length>400) EVENTS.shift(); const d=ev.data||{};
-  switch(ev.type){
-    case 'noc_start': { $('trace').innerHTML=''; $('trace').dataset.empty='0';
-      addTrace(`<div class="th mono"><b>${esc(d.incident.incident_identifier)}</b> · ${esc(d.incident.incident_summary)}</div>
-        <details><summary>prompt sent to ${esc(d.model)} (recipe template + SOP ${esc(d.sop_key)})</summary><pre>${esc(d.user)}</pre></details>`,'turn'); break; }
-    case 'noc_turn_start': curTurn=addTrace(`<div class="th"><b>Turn ${d.turn}</b> <span class="spin"></span> reasoning…</div>`,'turn'); break;
-    case 'noc_turn': { if(!curTurn) curTurn=addTrace('','turn');
-      curTurn.innerHTML=`<div class="th"><b>Turn ${d.turn}</b> · ${d.seconds}s · ${d.n_calls} tool call(s)</div>
-        ${d.reasoning?`<details ${d.turn<=1?'':''}><summary>model reasoning (${d.reasoning.length} chars)</summary><pre>${esc(d.reasoning)}</pre></details>`:''}
-        ${d.content?`<div class="pre">${esc(d.content)}</div>`:''}`; break; }
-    case 'noc_tool_call': { if(!curTurn) curTurn=addTrace('','turn'); const h = d.name==='apply_configuration';
-      const el=document.createElement('div'); el.className='call'+(h?' handover':'');
-      el.innerHTML=`<div class="n">→ ${esc(d.name)}(${esc(JSON.stringify(d.arguments))})</div><div class="pre" style="color:var(--muted)">${h?'handing over to AgentRAN…':'…'}</div>`;
-      curTurn.appendChild(el); curTurn._last=el; break; }
-    case 'noc_tool_result': { const el=curTurn?._last; if(el) el.querySelector('.pre').textContent=d.result; $('trace').scrollTop=1e9; break; }
-    case 'noc_end': addTrace(`<div>Close code: <span class="code">${esc(d.close_code||'not stated')}</span></div><div class="pre">${esc(d.final)}</div>`,'final'); break;
-    case 'noc_error': addTrace(`<div style="color:var(--bad)">NOC session error: ${esc(d.error)}</div>`,'turn'); break;
-    case 'agent_thinking': agLog(`<div class="h"><span class="spin"></span> <b>${esc(d.trigger)}</b> ${d.request?'· '+esc(d.request):''}</div>`, 'pending'); break;
-    case 'agent_decision': { const act=d.decision?.action||'keep';
-      agLog(`<div class="h"><span class="tag ${act}">${act}</span><b>${esc(d.time)}</b><span class="tag">${esc(d.trigger)}</span>
-        <span class="mono">→ ${esc(JSON.stringify(d.applied_ranges))}</span>${d.llm_seconds?`<span class="tag">${d.llm_seconds}s LLM</span>`:''}</div>
-        <div style="margin-top:4px">${esc(d.decision?.reasoning||'')}</div>
-        ${d.guardrail_notes?.length?`<div class="mono" style="color:var(--warn)">guardrails: ${esc(d.guardrail_notes.join('; '))}</div>`:''}
-        ${d.reasoning?`<details><summary>model reasoning</summary><pre>${esc(d.reasoning)}</pre></details>`:''}
-        <div class="mono out" style="color:var(--muted)"></div>`); break; }
-    case 'agent_verify': { const el=$('ag-log').firstElementChild?.querySelector('.out'); if(el) el.textContent='verify: '+(d.outcome?.summary||''); break; }
-  }
-}
-function agLog(html, kind){ const L=$('ag-log'); const p=L.querySelector('.pending'); if(p) p.remove();
-  const d=document.createElement('div'); d.className='dec'+(kind?' '+kind:''); d.innerHTML=html; L.prepend(d); }
-function connect(){ const es=new EventSource('/api/events'); es.onmessage=m=>onEvent(JSON.parse(m.data)); es.onerror=()=>{es.close(); setTimeout(connect,2000);}; }
-
-// ---------------- controls
-$('b-jam').onclick=()=>post('/api/interferer',{enabled:true,prb_start:+$('i-a').value,prb_stop:+$('i-b').value,inr_db:+$('i-inr').value,duty_cycle:+$('i-dc').value});
-$('b-nojam').onclick=()=>post('/api/interferer',{enabled:false});
-$('b-base').onclick=async()=>{const r=await post('/api/baseline/capture'); alert(r.error||r.detail||`baseline captured from ${r.reports} reports`);};
-$('b-noc').onclick=()=>post('/api/noc/run'); $('b-nocstop').onclick=()=>post('/api/noc/stop');
-$('t-auto').onchange=e=>post('/api/noc/auto',{enabled:e.target.checked});
-$('t-loop').onchange=e=>post('/api/agent/mode',{closed_loop:e.target.checked});
-$('b-eval').onclick=()=>post('/api/agent/evaluate'); $('b-clear').onclick=()=>post('/api/agent/clear');
-window.addEventListener('resize', renderState);
-connect(); poll();
-</script>
+<script src="/static/core.js"></script>
+<script src="/static/overview.js"></script>
+<script src="/static/arch.js"></script>
+<script src="/static/seq.js"></script>
+<script src="/static/noc.js"></script>
+<script src="/static/agentran.js"></script>
+<script src="/static/flow.js"></script>
 </body>
 </html>

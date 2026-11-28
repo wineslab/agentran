@@ -227,6 +227,9 @@ class LiveTools:
                 f"PRB groups of 4 (PRB range:IoT):\n{self._iot_profile(prb)}\n"
                 f"PRB ranges with IoT > 12 dB: {json.dumps(prb.get('elevated_ranges_detail'))}\n"
                 f"Temporal pattern of the high-IoT PRBs: {await self._temporal(ranges)}\n"
+                f"UE PUSCH allocation: on average {prb.get('ul_prbs_used_avg')} PRBs per UL slot; "
+                f"{prb.get('ue_on_interfered_pct')}% of the UE's PUSCH PRBs fall on the PRB ranges with IoT > 12 dB "
+                "(the scheduler is not interference-aware, so the UE's transport blocks span the interfered PRBs).\n"
                 f"Current UL PRB scheduling blocklist: {json.dumps(blk.get('ul', []))}")
 
     async def t_query_external_factors(self, site_or_area: str = "", **_):
@@ -246,7 +249,7 @@ class LiveTools:
             rec = await self.agent.evaluate(trigger="noc", request=req)
             # Keep watching in closed loop so PRBs are released when the interference disappears.
             self.agent.state.set_status(self.agent.agent_type, "running")
-            self.emit("agent_mode", {"closed_loop": True})
+            self.emit("agent_mode", {"closed_loop": True, "source": "noc"})
             out = rec.get("outcome", {}).get("summary", "no KPI change measured yet")
             if not rec.get("changed"):
                 return (f"AgentRAN RAN controller evaluated the request and kept the current configuration "
