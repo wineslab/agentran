@@ -138,14 +138,14 @@ class AlarmMonitor:
                      "rtwp": prb.get("rtwp_dbm")}
                 self.alarms[t] = a
                 self.history.append(dict(a))
-                self.emit("alarm_raised", a)
+                self.emit("alarm_raised", dict(a))  # copy: the live alarm is updated in place later
                 if self.auto_noc and self.on_alarm and a is self.alarm:
                     asyncio.create_task(self.on_alarm(a))
             else:
                 changed = a["severity"] != m["severity"]
                 a.update(severity=m["severity"], text=text, kpi=kpi, rtwp=prb.get("rtwp_dbm"), evidence=m["evidence"])
                 if changed:
-                    self.emit("alarm_update", a)
+                    self.emit("alarm_update", dict(a))
 
         for t in list(self.alarms):
             if t in matches:

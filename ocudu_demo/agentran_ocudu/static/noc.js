@@ -32,8 +32,13 @@ function nocRender() {
   let st = '';
   if (s) {
     const alarmEv = [...APP.events].reverse().find(e => e.type === 'alarm_raised' && e.t <= s.start.t + 1);
-    if (alarmEv) st += `<div class="stepc alarm"><div class="sh">Alarm ${esc(alarmEv.data.id)} ${esc(alarmEv.data.severity)}<span class="t">${hhmmss(alarmEv.t)}</span></div><div>${esc(alarmEv.data.text)}</div></div>`;
-    st += `<div class="stepc"><div class="sh">Incident opened · SOP ${esc(s.start.data.sop_key)}<span class="t">${hhmmss(s.start.t)}</span></div><div class="via">The recipe prompt, its 17 tool schemas and the SOP are sent to Nemotron; the agent then calls tools turn by turn.</div></div>`;
+    if (alarmEv) {
+      const a = alarmEv.data;
+      st += `<div class="stepc alarm"><div class="sh">Alarm ${esc(a.id)} ${esc(a.severity)} · classified as <span class="chip bad">${esc(a.type || '?')}</span><span class="t">${hhmmss(alarmEv.t)}</span></div><div>${esc(a.text)}</div>`
+        + (a.evidence ? `<div class="via" style="margin-top:4px">Detection rule matched on (<a href="#/catalogue">catalogue</a>):</div><ul class="evid">${a.evidence.map(x => `<li class="mono">${esc(x)}</li>`).join('')}</ul>` : '')
+        + (a.probable_causes ? `<div class="via">Probable causes: ${esc(a.probable_causes.join('; '))}</div>` : '') + `</div>`;
+    }
+    st += `<div class="stepc"><div class="sh">Incident opened · SOP ${esc(s.start.data.sop_key)}<span class="t">${hhmmss(s.start.t)}</span></div><div class="via">The SOP comes from the alarm type${alarmEv?.data?.type ? ' ' + esc(alarmEv.data.type) : ''}. The recipe prompt, its 17 tool schemas and the SOP are sent to Nemotron; the agent then calls tools turn by turn. The counters each tool returns are chosen by the alarm type from the counter catalogue.</div></div>`;
     const turns = s.items.filter(e => e.type === 'noc_turn');
     const lastTurn = turns.length ? turns[turns.length - 1].data.turn : 0;
     s.items.forEach(e => {
@@ -49,9 +54,11 @@ function nocRender() {
         const hand = d.name === 'apply_configuration';
         st += `<div class="stepc ${hand ? 'hand' : 'tool'}"><div class="sh"><span class="chip ${hand ? 'ar' : ''}">${esc(d.name)}</span><span class="via">answered by ${esc(NOC_TOOL_VIA[b])}</span><span class="t">${hhmmss(e.t)}</span></div>` +
           `<div class="mono" style="font-size:11.5px;color:#9fb0c6">${esc(JSON.stringify(d.arguments))}</div>` +
-          (res ? det(`t${e.t}`, 'Live answer', preBlock(res.data.result), hand || d.name === 'verify_recovery' || d.name === 'query_rf_status') : '<div class="via">waiting for the answer…</div>');
+          (res ? det(`t${e.t}`, b === 'cat' ? 'Live answer · counters by role, deviations highlighted' : 'Live answer', b === 'cat' ? `<pre>${corrHtml(res.data.result)}</pre>` : preBlock(res.data.result), hand || b === 'cat') : '<div class="via">waiting for the answer…</div>');
         if (hand) {
           const dec = s.ar.find(a => a.t >= e.t) || APP.events.find(a => a.type === 'agent_decision' && a.data.trigger === 'noc' && a.t >= e.t);
+          const th = APP.events.find(a => a.type === 'agent_thinking' && a.data.trigger === 'noc' && a.t >= e.t && a.t < e.t + 30);
+          if (th?.data?.evidence) st += `<div class="via" style="margin-top:6px">Evidence handed over with the intent:</div><pre>${esc(JSON.stringify(th.data.evidence, null, 1))}</pre>`;
           if (dec) st += `<div style="margin-top:6px">→ <a href="#/agentran">AgentRAN</a> decided <span class="chip ar">${esc(dec.data.decision?.action)} ${esc(rangesTxt(dec.data.applied_ranges))}</span> in ${dec.data.llm_seconds} s: ${esc(dec.data.decision?.reasoning || '')}</div>`;
         }
         st += `</div>`;
@@ -67,7 +74,7 @@ function nocRender() {
   if (!side.querySelector('#noc-seq')) side.innerHTML = `<h2>Message flow</h2><div class="note" style="margin:2px 0 6px">this session · click a message for its payload</div><div class="seq" id="noc-seq"></div><div id="noc-pay"></div><h2 style="margin-top:10px">Recipe tools</h2><div class="note" style="margin:2px 0 6px">17 schemas from prompt_incident.yaml · used in this session highlighted</div><div class="tools" id="noc-tools"></div>`;
   if (s) {
     const evs = [s.start, ...s.items, ...APP.events.filter(e => e.type === 'alarm_raised' && Math.abs(e.t - s.start.t) < 30)].sort((a, b) => a.t - b.t);
-    seqDiagram($('noc-seq'), messageRows(evs), ['mon', 'noc', 'llm', 'shim', 'ar', 'op'], { onPick: r => { $('noc-pay').innerHTML = payloadView(r.ev); } });
+    seqDiagram($('noc-seq'), messageRows(evs), ['mon', 'noc', 'llm', 'cat', 'shim', 'ar', 'op'], { onPick: r => { $('noc-pay').innerHTML = payloadView(r.ev); } });
   } else $('noc-seq').innerHTML = '<div class="empty">No session yet.</div>';
   const used = {}; (s?.items || []).forEach(e => { if (e.type === 'noc_tool_call') used[e.data.name] = (used[e.data.name] || 0) + 1; });
   $('noc-tools').innerHTML = (info?.tools || []).map(t => { const f = t.function; return `<div class="tool ${used[f.name] ? 'used' : ''}" title="${esc(f.description)}"><span class="n">${esc(f.name)}</span><span class="d">${esc(NOC_TOOL_VIA[NOC_TOOL_BACKEND[f.name] || 'noc'])}</span><span class="c">${used[f.name] ? '×' + used[f.name] : ''}</span></div>`; }).join('');

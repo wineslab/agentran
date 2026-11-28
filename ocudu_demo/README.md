@@ -115,6 +115,11 @@ Click an agent in the architecture view to open its page:
 
 * **NOC agent** (`#/noc`): the incident, the exact system and user prompts (the recipe prompt with the SOP), every reasoning turn, every tool call with its live answer and which component answered it, the hand-over to AgentRAN, the close code, the session's sequence diagram, and the 17 recipe tools with the ones used highlighted.
 * **AgentRAN** (`#/agentran`): the intent, guardrails, MCP tools and system prompt. Every decision cycle is shown as sense → decide (prompt with the live counters, plus the LLM reasoning) → guardrails → act (MCP → shim → `prb_blocklist_set`) → verify (KPIs before and after). It also shows the scheduler's current PRB map and the agent's sequence diagram.
+* **Counters & alarms** (`#/catalogue`): the counter catalogue at work.
+  * **Classification:** every alarm type's detection rule is evaluated live on the latest pushed KPM report, with each condition's value, and shows whether it is matching, pending (persistence timer) or active.
+  * **Correlation:** for the selected alarm type, the counters the NOC tools return, fetched live and grouped by role, with each one marked normal or deviating against the value before the onset.
+  * **The catalogue itself:** all counters with their source and the role they play for the selected alarm type, plus a symptom search.
+* The **overview** shows the alarm type in the alarm pill and the story text, and has narrowband / wideband jammer presets: the wideband preset (PRB 0-105, INR 8 dB) raises RAN-004 instead of RAN-003. The **NOC page** shows the classified alarm (type, matched rule, probable causes) and the tool answers with deviating counters highlighted. Both the NOC page and the **AgentRAN page** show the evidence handed over with the intent.
 * **Message flow** (`#/flow`): one sequence diagram across operator, interferer, gNB, shim, monitor, NOC agent, LLM, AgentRAN and MCP. Click a message to see its payload. Routine closed-loop reads are hidden by default.
 
 ### The scenario

@@ -32,18 +32,18 @@
         <div class="sd" id="sd-1">Learn every PRB's noise floor with the interferer off.</div>
         <div class="row"><button id="b-base">Capture baseline</button></div></div>
       <div class="step" id="st-2"><div class="sh"><b>2</b>Inject interference</div>
-        <div class="sd">Narrowband jammer on UL PRBs (channel emulator).</div>
+        <div class="sd">Jammer on UL PRBs (channel emulator). <a href="#" id="pre-nb">narrowband</a> · <a href="#" id="pre-wb">wideband</a> preset</div>
         <div class="row">PRB <input id="i-start" type="number" value="20" min="0" max="105"> to <input id="i-stop" type="number" value="35" min="0" max="105"></div>
         <div class="row" style="margin-top:4px">INR <input id="i-inr" type="number" value="25" min="0" max="40"> dB
           <button id="b-jam" class="danger">Jammer ON</button></div></div>
       <div class="step" id="st-3"><div class="sh"><b>3</b>Detect &amp; diagnose</div>
-        <div class="sd">Alarm → NOC reasoning agent works the incident with the recipe SOP.</div>
+        <div class="sd">Monitor classifies the counters into an alarm type (<a href="#/catalogue">catalogue</a>) → NOC agent works it with that type's SOP.</div>
         <label class="chk"><input type="checkbox" id="c-auto"> auto-run NOC agent on alarm</label>
         <div class="row" style="margin-top:4px"><button id="b-noc" class="primary">Run NOC agent</button><button id="b-nocstop">Stop</button></div></div>
       <div class="step" id="st-4"><div class="sh"><b>4</b>Mitigate &amp; supervise</div>
         <div class="sd">AgentRAN blocks the interfered PRBs in the scheduler, verifies, releases them later.</div>
         <div class="row"><button id="b-loop">Closed loop: off</button><button id="b-eval">Evaluate now</button><button id="b-clear">Clear blocks</button></div></div>
-      <div class="row" style="margin-top:6px"><button id="b-reset">Reset demo</button><a href="#/flow" class="note" style="margin-left:auto">message flow ›</a></div>
+      <div class="row" style="margin-top:6px"><button id="b-reset">Reset demo</button><a href="#/catalogue" class="note" style="margin-left:auto">counters &amp; alarms ›</a><a href="#/flow" class="note" style="margin-left:8px">message flow ›</a></div>
       <div class="story" id="story">Loading…</div>
     </div>
 
@@ -74,7 +74,7 @@
     <div class="right">
       <div class="panel arch">
         <div class="phead"><h2>Architecture</h2><span class="note">click an agent for prompts, steps and messages</span></div>
-        <svg id="arch" viewBox="0 0 600 452" preserveAspectRatio="xMidYMid meet"></svg>
+        <svg id="arch" viewBox="0 0 600 496" preserveAspectRatio="xMidYMid meet"></svg>
       </div>
       <div class="panel flexcol">
         <div class="phead"><h2>What is happening</h2><span class="note">latest first · click for details</span></div>
@@ -94,13 +94,29 @@
     <div><div class="title">NOC reasoning agent</div>
       <div class="subtitle" id="noc-sub">NeMo-Skills noc-reasoning-agent recipe: prompt, 17 tools and SOP reused as-is · tools answered from the live network</div></div>
     <div class="pills"><div class="pill" id="noc-pl"><div class="k">Session</div><div class="v">—</div></div></div>
-    <a href="#/agentran"><button>AgentRAN ›</button></a><a href="#/flow"><button>Message flow ›</button></a>
+    <a href="#/catalogue"><button>Counters &amp; alarms ›</button></a><a href="#/agentran"><button>AgentRAN ›</button></a><a href="#/flow"><button>Message flow ›</button></a>
   </header>
   <div class="sessions" id="noc-sessions"></div>
   <div class="cols cols3">
     <div class="panel scroll" id="noc-in"></div>
     <div class="panel scroll" id="noc-steps"></div>
     <div class="panel scroll" id="noc-side"></div>
+  </div>
+</section>
+
+<!-- ============================================================ COUNTERS & ALARMS -->
+<section class="page" id="p-cat">
+  <header class="top">
+    <a class="back" href="#/">←</a>
+    <div><div class="title">Counters &amp; alarms</div>
+      <div class="subtitle">telemetry/catalogue.yaml · classification (counters → alarm type) in the alarm monitor · correlation (alarm type → counters) behind the NOC tools</div></div>
+    <div class="pills"><div class="pill" id="cat-pl"><div class="k">KPM subscription</div><div class="v">—</div></div></div>
+    <a href="#/noc"><button>NOC agent ›</button></a><a href="#/flow"><button>Message flow ›</button></a>
+  </header>
+  <div class="cols cols3">
+    <div class="panel scroll" id="cat-left"></div>
+    <div class="panel scroll" id="cat-mid"></div>
+    <div class="panel scroll" id="cat-right"></div>
   </div>
 </section>
 
@@ -141,5 +157,6 @@
 <script src="/static/noc.js"></script>
 <script src="/static/agentran.js"></script>
 <script src="/static/flow.js"></script>
+<script src="/static/catalogue.js"></script>
 </body>
 </html>

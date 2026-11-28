@@ -1,6 +1,6 @@
 // Message flow page: one sequence diagram across all components, payload of the clicked message on the right.
 'use strict';
-const FLOW_LANES = ['op', 'itf', 'gnb', 'shim', 'mon', 'noc', 'llm', 'ar', 'mcp'];
+const FLOW_LANES = ['op', 'itf', 'gnb', 'shim', 'cat', 'mon', 'noc', 'llm', 'ar', 'mcp'];
 
 function flowRender() {
   if (!$('p-flow').classList.contains('on')) return;

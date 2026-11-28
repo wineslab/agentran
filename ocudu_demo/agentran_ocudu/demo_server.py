@@ -229,6 +229,21 @@ async def catalogue_view():
     return alarm_monitor.catalogue.CAT
 
 
+@app.get("/api/correlate")
+async def correlate_view(alarm_type: str = "", window: float = 10.0):
+    """Live correlation for an alarm type (default: the active alarm), compared with the value before its onset."""
+    a = monitor.alarm
+    t = alarm_type or (a or {}).get("type") or "RAN-003"
+    act = monitor.alarms.get(t)
+    res = await alarm_monitor.catalogue.correlate(t, (act or {}).get("onset_t"), window, http)
+    return {**res, "active_alarm": act and {k: act[k] for k in ("id", "severity", "raised_at", "onset_t")}}
+
+
+@app.get("/api/find_counters")
+async def find_counters_view(alarm_type: str = "", symptom: str = ""):
+    return alarm_monitor.catalogue.find_counters(alarm_type, symptom)
+
+
 @app.post("/api/reset")
 async def reset():
     """Back to a clean cell: interferer off, NOC stopped, closed loop off, blocklist cleared."""

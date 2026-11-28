@@ -5,17 +5,18 @@ const NODES = {
   ue:   { x: 78,  y: 72,  w: 120, h: 62, name: 'srsUE', tag: 'UE', tc: '#334155', role: ['UL iperf 30 Mbps'], go: '#/flow' },
   itf:  { x: 236, y: 72,  w: 140, h: 62, name: 'Interferer', tag: 'channel', tc: '#4a1d2a', role: ['UL noise + jammer'], go: '#/flow' },
   gnb:  { x: 448, y: 72,  w: 248, h: 62, name: 'oCUDU gNB', tag: 'RAN', tc: '#1e3a8a', role: ['scheduler PRB blocklist · PHY tap per-PRB N+I'], go: '#/flow' },
-  mon:  { x: 92,  y: 196, w: 150, h: 58, name: 'Alarm monitor', tag: 'FM', tc: '#4b3a12', role: ['RTWP / IoT threshold alarm'], go: '#/noc' },
-  shim: { x: 300, y: 196, w: 150, h: 58, name: 'E2 shim', tag: 'KPM', tc: '#12303a', role: ['KPMs · IoT · control'], go: '#/flow' },
-  mcp:  { x: 506, y: 196, w: 150, h: 58, name: 'MCP server', tag: 'tools', tc: '#2a1f45', role: ['oCUDU control tools'], go: '#/agentran' },
-  noc:  { x: 112, y: 322, w: 196, h: 76, name: 'NOC reasoning agent', tag: 'LLM agent', tc: '#7c2d12', role: ['NeMo-Skills recipe:', 'prompt · 17 tools · SOP'], go: '#/noc' },
-  ar:   { x: 488, y: 322, w: 196, h: 76, name: 'AgentRAN PRB agent', tag: 'LLM agent', tc: '#5b21b6', role: ['BaseAgent · MCP tools', 'guardrails · verify'], go: '#/agentran' },
-  llm:  { x: 300, y: 410, w: 190, h: 52, name: 'Nemotron-3-Nano', tag: 'vLLM', tc: '#831843', role: ['30B-A3B FP8 · local :8000'], go: '#/flow' },
-  op:   { x: 300, y: 286, w: 118, h: 26, name: 'Operator / GUI', tag: '', tc: '#334155', role: [], go: '#/' },
+  mon:  { x: 92,  y: 186, w: 150, h: 58, name: 'Alarm monitor', tag: 'FM', tc: '#4b3a12', role: ['counters → alarm type'], go: '#/catalogue' },
+  shim: { x: 300, y: 186, w: 150, h: 58, name: 'E2 shim', tag: 'KPM', tc: '#12303a', role: ['KPM push · IoT · control'], go: '#/flow' },
+  mcp:  { x: 506, y: 186, w: 150, h: 58, name: 'MCP server', tag: 'tools', tc: '#2a1f45', role: ['oCUDU control tools'], go: '#/agentran' },
+  cat:  { x: 196, y: 262, w: 168, h: 44, name: 'Counter catalogue', tag: 'rules', tc: '#134e4a', role: [], go: '#/catalogue' },
+  noc:  { x: 112, y: 372, w: 196, h: 76, name: 'NOC reasoning agent', tag: 'LLM agent', tc: '#7c2d12', role: ['recipe prompt · 17 tools', 'SOP from the alarm type'], go: '#/noc' },
+  ar:   { x: 488, y: 372, w: 196, h: 76, name: 'AgentRAN PRB agent', tag: 'LLM agent', tc: '#5b21b6', role: ['BaseAgent · MCP tools', 'guardrails · verify'], go: '#/agentran' },
+  llm:  { x: 300, y: 460, w: 190, h: 52, name: 'Nemotron-3-Nano', tag: 'vLLM', tc: '#831843', role: ['30B-A3B FP8 · local :8000'], go: '#/flow' },
+  op:   { x: 300, y: 336, w: 118, h: 26, name: 'Operator / GUI', tag: '', tc: '#334155', role: [], go: '#/' },
 };
-const NCOLOR = { ue: '#94a3b8', itf: '#fb7185', gnb: '#6c9bff', mon: '#fbbf24', shim: '#22c3d6', mcp: '#a78bfa', noc: '#f59e0b', ar: '#c084fc', llm: '#f472b6', op: '#94a3b8' };
-const EDGES = [['ue', 'itf', ''], ['itf', 'gnb', ''], ['gnb', 'shim', 'metrics ws · tap udp · control'], ['shim', 'mon', ''], ['mon', 'noc', 'incident'],
-  ['noc', 'shim', 'live tools'], ['noc', 'ar', ''], ['ar', 'mcp', 'MCP'], ['mcp', 'shim', ''], ['noc', 'llm', ''], ['ar', 'llm', ''],
+const NCOLOR = { cat: '#5eead4', ue: '#94a3b8', itf: '#fb7185', gnb: '#6c9bff', mon: '#fbbf24', shim: '#22c3d6', mcp: '#a78bfa', noc: '#f59e0b', ar: '#c084fc', llm: '#f472b6', op: '#94a3b8' };
+const EDGES = [['ue', 'itf', ''], ['itf', 'gnb', ''], ['gnb', 'shim', 'metrics ws · tap udp · control'], ['shim', 'mon', 'push'], ['cat', 'mon', 'rules'], ['mon', 'noc', 'incident'],
+  ['noc', 'cat', 'counters by role'], ['cat', 'shim', ''], ['noc', 'ar', ''], ['ar', 'mcp', 'MCP'], ['mcp', 'shim', ''], ['noc', 'llm', ''], ['ar', 'llm', ''],
   ['op', 'mon', ''], ['op', 'ar', ''], ['op', 'itf', '']];
 const FLIGHT_MS = 800;
 let flights = [], glow = {};
@@ -28,7 +29,7 @@ function el(tag, attrs, parent, text) { const e = document.createElementNS(SVGNS
 
 function buildArch() {
   const s = $('arch'); s.innerHTML = '';
-  [[4, 6, 128, 'RAN · 5G SA over ZMQ · oCUDU + srsUE + Open5GS'], [4, 140, 112, 'Counters & control · E2-like'], [4, 258, 190, 'Agents · reasoning on a local LLM']]
+  [[4, 6, 128, 'RAN · 5G SA over ZMQ · oCUDU + srsUE + Open5GS'], [4, 140, 158, 'Counters, alarms & control · E2-like'], [4, 304, 190, 'Agents · reasoning on a local LLM']]
     .forEach(([x, y, h, t]) => { el('rect', { x, y, width: 592, height: h, rx: 10, class: 'band' }, s); el('text', { x: x + 10, y: y + 14, class: 'band-t' }, s, t); });
   const eg = el('g', {}, s);
   EDGES.forEach(([a, b, lab]) => {
@@ -36,7 +37,7 @@ function buildArch() {
     el('line', { ...e, class: 'edge', id: `e-${a}-${b}`, 'stroke-dasharray': a === 'op' ? '3 4' : '' }, eg);
     if (lab) el('text', { x: (e.x1 + e.x2) / 2 + 4, y: (e.y1 + e.y2) / 2 - 3, class: 'elabel' }, eg, lab);
   });
-  el('text', { x: 300, y: 338, 'text-anchor': 'middle', class: 'elabel' }, eg, 'apply_configuration → intent');
+  el('text', { x: 300, y: 388, 'text-anchor': 'middle', class: 'elabel' }, eg, 'intent + evidence');
   el('g', { id: 'flights' }, s);
   Object.entries(NODES).forEach(([id, n]) => {
     const g = el('g', { class: 'node', transform: `translate(${n.x},${n.y})`, id: `n-${id}` }, s);
@@ -59,7 +60,8 @@ function liveText(st) {
     ue: u ? `SINR ${fmt(u.ul_sinr_db, 0)} dB · MCS ${fmt(u.ul_mcs, 0)}` : 'not attached',
     itf: itf.enabled ? `ON PRB ${itf.prb_start}-${itf.prb_stop - 1} +${itf.inr_db} dB` : 'jammer off',
     gnb: blk.length ? `UL blocklist ${rangesTxt(blk)}` : 'full carrier schedulable',
-    mon: st.alarm ? `${st.alarm.id} ${st.alarm.severity}` : 'no alarm',
+    mon: st.alarm ? `${st.alarm.id} ${st.alarm.type || ''} ${st.alarm.severity}` : Object.keys(st.alarm_status?.pending || {}).length ? `${Object.keys(st.alarm_status.pending)[0]} pending` : 'no alarm',
+    cat: Object.keys(st.alarm_status?.matching || {}).length ? `rule match: ${Object.keys(st.alarm_status.matching).join(', ')}` : `${Object.keys(APP.info?.catalogue?.alarm_types || {}).length || 4} alarm types · ${Object.keys(APP.info?.catalogue?.counters || {}).length || 23} counters`,
     shim: (p.elevated_prb_ranges || []).length ? `IoT high on ${rangesTxt(p.elevated_prb_ranges)}` : `mean IoT ${fmt(p.mean_iot_db)} dB`,
     mcp: `${APP.info?.agentran?.mcp_tools?.length || 4} tools`,
     noc: st.noc_running ? (lastTool ? `→ ${lastTool.data.name}` : 'reasoning…') : sess?.end ? `closed ${(sess.end.data.close_code || '').split(':')[0]}` : (st.auto_noc ? 'idle · auto on alarm' : 'idle'),
@@ -106,7 +108,7 @@ function activityRows() {
     if (ev.type === 'agent_tool_call' && ev.data.name.startsWith('get_')) continue;
     const ms = eventMessages(ev, APP.events[i - 1]); if (!ms.length) continue;
     const m = ms[ms.length - 1];
-    const go = ev.type.startsWith('noc_') ? '#/noc' : ev.type.startsWith('agent_') ? '#/agentran' : '#/flow';
+    const go = ev.type.startsWith('alarm_') ? '#/catalogue' : ev.type.startsWith('noc_') ? '#/noc' : ev.type.startsWith('agent_') ? '#/agentran' : '#/flow';
     rows.push(`<div class="arow" data-go="${go}"><span class="t">${hhmmss(ev.t)}</span><span class="who" style="color:${LANES[ms[0].src]?.color}">${LANES[ms[0].src]?.name || ms[0].src}</span><span class="what" title="${esc(m.label)}">${esc(ms.map(x => x.label).join(' · '))}</span></div>`);
   }
   return rows.join('') || '<div class="empty">Nothing yet. Start with the scenario steps on the left.</div>';

@@ -127,9 +127,9 @@ table.kv td { padding: 2px 6px 2px 0; vertical-align: top; } table.kv td:first-c
 .chip.ar { background: #2a1f45; color: #e0c8ff; } .chip.bad { background: #3a1620; color: #ffc0cc; } .chip.ok { background: #12301f; color: #b6f5cc; }
 .via { font-size: 11.5px; color: var(--muted); }
 .tools { display: flex; flex-direction: column; gap: 3px; }
-.tool { font-size: 12px; padding: 3px 6px; border-radius: 5px; background: #0f151f; display: flex; gap: 6px; align-items: baseline; }
-.tool .n { font-family: var(--mono); } .tool .c { margin-left: auto; font-family: var(--mono); color: var(--cyan); }
-.tool.used { border-left: 3px solid var(--cyan); } .tool .d { color: var(--muted); font-size: 11px; }
+.tools .tool { font-size: 12px; padding: 3px 6px; border-radius: 5px; background: #0f151f; display: flex; gap: 6px; align-items: baseline; }
+.tools .tool .n { font-family: var(--mono); } .tools .tool .c { margin-left: auto; font-family: var(--mono); color: var(--cyan); }
+.tools .tool.used { border-left: 3px solid var(--cyan); } .tools .tool .d { color: var(--muted); font-size: 11px; }
 .sessions { display: flex; gap: 6px; flex-wrap: wrap; }
 .empty { color: var(--muted); padding: 20px 6px; font-size: 13px; }
 
@@ -156,3 +156,19 @@ table.kv td { padding: 2px 6px 2px 0; vertical-align: top; } table.kv td:first-c
 }
 .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--llm); border-right-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* counters & alarms page */
+.chip.warn { background: #3a2c10; color: #fde3a1; }
+.stepc.sel { box-shadow: 0 0 0 1px var(--cyan) inset; }
+.rule { margin-top: 4px; font-size: 12px; }
+.leaf { color: #9aa6b8; padding: 1px 0; } .leaf.ok { color: #b6f5cc; }
+.leaf .mono { font-size: 11.5px; }
+table.kv.corr td { padding: 2px 8px 2px 0; } table.kv.corr td:first-child { white-space: normal; color: #c9d4df; }
+table.kv.corr td.mono { word-break: break-word; font-size: 11.5px; }
+table.kv.corr tr.dev td:first-child { color: #ffc0cc; }
+.tools .tool.hit { background: #12303a; }
+input#cat-q { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 5px 7px; font: inherit; font-size: 12.5px; }
+pre .dev { color: #ffc0cc; background: #3a162055; } pre .role { color: #9eeaf5; }
+.evid { font-size: 12px; margin-top: 4px; } .evid li { color: #b9c6d8; }
+a { color: var(--cyan); } a:visited { color: var(--cyan); }
+table.kv td.mono { word-break: break-word; }

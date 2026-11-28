@@ -18,6 +18,7 @@ const LANES = {
   itf:  { name: 'Interferer', short: 'Interferer', color: '#fb7185' },
   gnb:  { name: 'oCUDU gNB', short: 'gNB', color: '#6c9bff' },
   shim: { name: 'E2 shim', short: 'E2 shim', color: '#22c3d6' },
+  cat:  { name: 'Counter catalogue', short: 'Catalogue', color: '#5eead4' },
   mon:  { name: 'Alarm monitor', short: 'Monitor', color: '#fbbf24' },
   noc:  { name: 'NOC agent', short: 'NOC agent', color: '#f59e0b' },
   llm:  { name: 'Nemotron LLM', short: 'LLM', color: '#f472b6' },
@@ -26,12 +27,13 @@ const LANES = {
 };
 // which component answers each NOC recipe tool on the live network
 const NOC_TOOL_BACKEND = {
-  query_alarm: 'mon', query_rf_status: 'shim', query_performance: 'shim', query_resource_health: 'shim',
-  verify_recovery: 'shim', inspect_logs: 'shim', run_diagnostics: 'shim', apply_configuration: 'ar',
+  query_alarm: 'mon', query_rf_status: 'cat', query_performance: 'cat', query_resource_health: 'cat',
+  verify_recovery: 'cat', inspect_logs: 'shim', run_diagnostics: 'shim', apply_configuration: 'ar',
   create_trouble_ticket: 'mon',
 };
 const NOC_TOOL_VIA = {
-  mon: 'alarm monitor (FM)', shim: 'counters picked by the alarm type from the counter catalogue, correlated over live E2 shim KPMs', ar: 'AgentRAN → oCUDU scheduler',
+  mon: 'alarm monitor (classified alarm)', cat: 'counter catalogue (by alarm type) → live KPMs',
+  shim: 'live E2 shim counters / gNB logs', ar: 'AgentRAN → oCUDU scheduler',
   noc: 'static site facts',
 };
 const short = (o, n = 90) => { const s = typeof o === 'string' ? o : JSON.stringify(o); return s.length > n ? s.slice(0, n) + '…' : s; };
@@ -44,15 +46,19 @@ function eventMessages(ev, prev) {
     case 'noc_auto': return [{ src: 'op', dst: 'mon', kind: 'ctl', label: `auto-NOC ${d.enabled ? 'on' : 'off'}` }];
     case 'agent_mode': return [{ src: d.source === 'noc' ? 'noc' : 'op', dst: 'ar', kind: 'ctl', label: `closed loop ${d.closed_loop ? 'ON' : 'off'}` }];
     case 'reset': return [{ src: 'op', dst: 'ar', kind: 'ctl', label: 'reset demo' }];
-    case 'alarm_raised': return [{ src: 'shim', dst: 'mon', kind: 'kpm', label: 'per-PRB IoT + KPIs over threshold' }, { src: 'mon', dst: 'op', kind: 'alarm', label: `${d.id} ${d.severity} raised` }];
-    case 'alarm_update': return [{ src: 'mon', dst: 'op', kind: 'alarm', label: `${d.id} now ${d.severity}` }];
+    case 'alarm_raised': return [{ src: 'shim', dst: 'mon', kind: 'kpm', label: `KPM report matches the ${d.type || ''} rule` }, { src: 'mon', dst: 'op', kind: 'alarm', label: `${d.id} ${d.type || ''} ${d.severity} raised` }];
+    case 'alarm_update': return [{ src: 'mon', dst: 'op', kind: 'alarm', label: `${d.id} ${d.type || ''} now ${d.severity}` }];
     case 'alarm_cleared': return [{ src: 'mon', dst: 'op', kind: 'ok', label: `${d.id || 'alarm'} cleared` }];
-    case 'noc_start': return [{ src: 'mon', dst: 'noc', kind: 'alarm', label: `incident ${d.incident?.incident_identifier} · SOP ${d.sop_key}` }];
+    case 'noc_start': return [{ src: 'mon', dst: 'noc', kind: 'alarm', label: `incident ${d.incident?.incident_identifier} · SOP ${d.sop_key} (from alarm type)` }];
     case 'noc_turn_start': return [{ src: 'noc', dst: 'llm', kind: 'llm', label: `prompt · turn ${d.turn}` }];
     case 'noc_turn': return [{ src: 'llm', dst: 'noc', kind: 'llm', label: d.n_calls ? `reasoning → ${d.n_calls} tool call${d.n_calls > 1 ? 's' : ''} (${d.seconds} s)` : `final answer (${d.seconds} s)` }];
-    case 'noc_tool_call': { const b = NOC_TOOL_BACKEND[d.name] || 'noc'; return [{ src: 'noc', dst: b, kind: b === 'ar' ? 'act' : 'tool', label: `${d.name}(${short(d.arguments, 60)})` }]; }
+    case 'noc_tool_call': {
+      const b = NOC_TOOL_BACKEND[d.name] || 'noc', m = [{ src: 'noc', dst: b, kind: b === 'ar' ? 'act' : 'tool', label: `${d.name}(${short(d.arguments, 60)})` }];
+      if (b === 'cat') m.push({ src: 'cat', dst: 'shim', kind: 'kpm', label: 'correlate: counters for the alarm type, before vs after onset' });
+      return m;
+    }
     case 'noc_tool_result': { const b = NOC_TOOL_BACKEND[d.name] || 'noc'; return [{ src: b, dst: 'noc', kind: 'tool', label: `${d.name} → ${short(d.result, 70)}` }]; }
-    case 'noc_handover': return [{ src: 'noc', dst: 'ar', kind: 'act', label: `intent: ${short(d.parameters || d.config_type || 'mitigate interference', 70)}` }];
+    case 'noc_handover': return [{ src: 'noc', dst: 'ar', kind: 'act', label: `intent + evidence: ${short(d.parameters || d.config_type || 'mitigate interference', 60)}` }];
     case 'noc_end': return [{ src: 'noc', dst: 'op', kind: 'ok', label: `${d.incident} closed · ${d.close_code || 'no close code'}` }];
     case 'noc_error': return [{ src: 'noc', dst: 'op', kind: 'alarm', label: `error ${short(d.error, 60)}` }];
     case 'agent_thinking': return [{ src: 'ar', dst: 'llm', kind: 'llm', label: `prompt · trigger ${d.trigger}` }];
@@ -138,7 +144,21 @@ function connect() {
 async function loadInfo() { try { APP.info = await (await fetch('/api/agents/info')).json(); } catch (e) { /* retry on next page open */ } return APP.info; }
 
 // ------------------------------------------------------------------ routing
-const PAGES = { '': 'p-ov', '#/': 'p-ov', '#/noc': 'p-noc', '#/agentran': 'p-ar', '#/flow': 'p-flow' };
+const PAGES = { '': 'p-ov', '#/': 'p-ov', '#/noc': 'p-noc', '#/agentran': 'p-ar', '#/flow': 'p-flow', '#/catalogue': 'p-cat' };
+
+// ------------------------------------------------------------------ catalogue rules (port of telemetry/catalogue.eval_rule)
+const RULE_OPS = { '>': (a, b) => a > b, '>=': (a, b) => a >= b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '==': (a, b) => a === b, '!=': (a, b) => a !== b };
+/** Evaluate a detection rule on features; returns {ok, leaves:[{feature, op, value, actual, ok}]} for display. */
+function evalRule(rule, f) {
+  if (rule.all) { const r = rule.all.map(x => evalRule(x, f)); return { ok: r.every(x => x.ok), leaves: r.flatMap(x => x.leaves), kind: 'all' }; }
+  if (rule.any) { const r = rule.any.map(x => evalRule(x, f)); return { ok: r.some(x => x.ok), leaves: [{ any: r.flatMap(x => x.leaves), ok: r.some(x => x.ok) }] }; }
+  const v = f?.[rule.feature], ok = v !== undefined && v !== null && RULE_OPS[rule.op](v, rule.value);
+  return { ok, leaves: [{ feature: rule.feature, op: rule.op, value: rule.value, actual: v, ok }] };
+}
+const leafHtml = l => l.any ? `<div class="leaf ${l.ok ? 'ok' : ''}">any of:<div style="padding-left:12px">${l.any.map(leafHtml).join('')}</div></div>`
+  : `<div class="leaf ${l.ok ? 'ok' : ''}"><span class="mono">${esc(l.feature)}</span> = <b class="mono">${typeof l.actual === 'number' ? +l.actual.toFixed(2) : esc(String(l.actual))}</b> ${esc(l.op)} ${esc(String(l.value))} ${l.ok ? '✓' : '✗'}</div>`;
+/** Correlation text from the NOC tools / API with deviating counters highlighted. */
+const corrHtml = t => esc(t).split('\n').map(l => /^\[.*\]$/.test(l.trim()) ? `<b class="role">${l}</b>` : l.includes('DEVIATES') ? `<span class="dev">${l}</span>` : l).join('\n');
 function route() {
   const id = PAGES[location.hash] || 'p-ov';
   document.querySelectorAll('.page').forEach(p => p.classList.toggle('on', p.id === id));

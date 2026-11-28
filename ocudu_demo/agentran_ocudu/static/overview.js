@@ -17,7 +17,7 @@ function markers() {
   APP.events.forEach(e => {
     const d = e.data || {};
     if (e.type === 'interferer') m.push({ t: e.t, c: '#fb7185', l: d.enabled ? 'jammer on' : 'jammer off' });
-    else if (e.type === 'alarm_raised') m.push({ t: e.t, c: '#fbbf24', l: 'alarm' });
+    else if (e.type === 'alarm_raised') m.push({ t: e.t, c: '#fbbf24', l: `alarm ${e.data.type || ''}` });
     else if (e.type === 'alarm_cleared') m.push({ t: e.t, c: '#4ade80', l: 'alarm clear' });
     else if (e.type === 'noc_start') m.push({ t: e.t, c: '#f59e0b', l: 'NOC' });
     else if (e.type === 'agent_decision' && d.changed) m.push({ t: e.t, c: '#c084fc', l: (d.applied_ranges || []).length ? 'block ' + rangesTxt(d.applied_ranges) : 'release' });
@@ -28,6 +28,9 @@ function markers() {
 // ------------------------------------------------------------------ controls
 function wireControls() {
   $('b-base').onclick = async () => { $('sd-1').textContent = 'Capturing 15 s of clean counters…'; const r = await post('/api/baseline/capture'); $('sd-1').textContent = r.error || `Baseline learned from ${r.reports} reports.`; };
+  const preset = (a, b, inr) => ev => { ev.preventDefault(); $('i-start').value = a; $('i-stop').value = b; $('i-inr').value = inr; };
+  $('pre-nb').onclick = preset(20, 35, 25);
+  $('pre-wb').onclick = preset(0, 105, 8);
   $('b-jam').onclick = () => {
     const on = !APP.st?.interferer?.settings?.interference?.enabled;
     post('/api/interferer', on ? { enabled: true, prb_start: +$('i-start').value, prb_stop: +$('i-stop').value + 1, inr_db: +$('i-inr').value } : { enabled: false });
@@ -53,8 +56,11 @@ function renderTop(st) {
   else if (elev.length && (((p.ul_prbs_used_avg || 0) * onInt / 100) >= 3 || bler > 10)) cell = ['bad', 'Degraded'];
   else if (elev.length && blk.length) cell = ['act', 'Protected'];
   else if (elev.length) cell = ['warn', 'Interference'];
+  else if (alarm?.type === 'RAN-004' || (st.alarm_status?.matching || {})['RAN-004']) cell = ['warn', 'Noise rise'];
   setPill('pl-cell', ...cell);
-  setPill('pl-alarm', alarm ? (alarm.severity === 'MAJOR' ? 'bad' : 'warn') : 'ok', alarm ? `${alarm.severity}` : 'none');
+  const pend = Object.keys(st.alarm_status?.pending || {});
+  setPill('pl-alarm', alarm ? (alarm.severity === 'MAJOR' ? 'bad' : 'warn') : pend.length ? 'warn' : 'ok',
+    alarm ? `${alarm.severity} · ${alarm.type || ''}` : pend.length ? `${pend[0]} pending` : 'none');
   const sess = nocSessions().slice(-1)[0];
   const nocTxt = st.noc_running ? `working (turn ${sess ? sess.items.filter(e => e.type === 'noc_turn_start').length : 0})` : sess?.end ? (sess.end.data.close_code || 'closed').split(':')[0] + ' closed' : 'idle';
   setPill('pl-noc', st.noc_running ? 'warn' : sess?.end ? 'ok' : '', nocTxt);
@@ -83,11 +89,16 @@ function renderTop(st) {
       `The scheduler is not interference-aware: the UE's transport blocks span ~${fmt((p.ul_prbs_used_avg || 0) * onInt / 100, 0)} jammed PRBs ` +
       `(of ~${fmt(p.ul_prbs_used_avg, 0)}), so every block is decoded at a low SINR → ` +
       `MCS ${fmt(u.ul_mcs, 0)} (was ${fmt(b.ul_mcs, 0)}), BLER ${fmt(bler, 0)}%, UL ${fmt(u.ul_brate_mbps, 0)} Mbps (was ${fmt(b.ul_brate_mbps, 0)}).` +
-      (alarm ? ` Alarm ${alarm.id} ${alarm.severity}.` : ' Alarm pending (persistence filter).') + (st.noc_running ? ' NOC agent is diagnosing.' : '');
+      (alarm ? ` Alarm ${alarm.id} classified as <b>${esc(alarm.type || '')}</b> (${esc(alarm.severity)}) → SOP ${esc(alarm.sop || '')}.` : ' Alarm pending (persistence filter).') + (st.noc_running ? ' NOC agent is diagnosing.' : '');
   } else if (elev.length && blk.length) {
     cls = 'act';
     txt = `<b>AgentRAN keeps PUSCH off PRB ${rangesTxt(blk)}.</b> The jammer is still there, but ${fmt((p.ul_prbs_used_avg || 0) * (onInt || 0) / 100, 0)} of the UE's ~${fmt(p.ul_prbs_used_avg, 0)} PRBs touch it → ` +
       `MCS ${fmt(u.ul_mcs, 0)}, BLER ${fmt(bler, 0)}%, UL ${fmt(u.ul_brate_mbps, 0)} Mbps. PUSCH must be contiguous, so the UE uses the largest free segment.`;
+  } else if (alarm?.type === 'RAN-004' || (st.alarm_status?.matching || {})['RAN-004']) {
+    const f = st.alarm_status?.features || {};
+    cls = 'bad';
+    txt = `<b>Wideband noise rise</b> on ${fmt(100 * (f.elevated_3db_fraction || 0), 0)}% of the PRBs (carrier IoT ${fmt(f.carrier_iot_db)} dB), no PRB range above 12 dB → ` +
+      `<b>RAN-004</b>, SOP <span class="mono">ran_high_rtwp_resolution</span>. Blocking PRBs cannot help. SINR ${fmt(u.ul_sinr_db)} dB (was ${fmt(b.ul_sinr_db)}), BLER ${fmt(bler, 0)}%.`;
   } else if (blk.length) {
     cls = 'act'; txt = `Interference is gone but PRB ${rangesTxt(blk)} are still blocked. ` + (loop ? 'AgentRAN (closed loop) will release them at its next evaluation.' : 'Turn the closed loop on or clear the blocks.');
   } else {
