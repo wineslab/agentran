@@ -146,7 +146,7 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2
 <section>
   <div class="prose">
     <div class="step">STEP 1 · THE PIECES</div>
-    <h2>Ten components in three layers</h2>
+    <h2>Eleven components in three layers</h2>
     <p>The demo is a real 5G SA stack with an agent layer on top. The <b>radio layer</b> carries actual IQ samples. The <b>measurement layer</b> turns them into counters, the kind an OSS would see. The <b>agent layer</b> reasons over those counters and writes back one thing only: a UL PRB blocklist.</p>
     <p>Click a component to see what it does, where its code is, and what it sends and receives. The highlighted lines are its connections.</p>
   </div>
@@ -154,7 +154,7 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2
     <svg id="arch" viewBox="0 0 900 470" role="img" aria-label="Architecture of the demo: radio, measurement and agent layers"></svg>
     <div class="legend">
       <span><span class="sw" style="background:var(--radio)"></span>radio / gNB</span>
-      <span><span class="sw" style="background:var(--meas)"></span>counters</span>
+      <span><span class="sw" style="background:var(--meas)"></span>counters and catalogue</span>
       <span><span class="sw" style="background:var(--alarm)"></span>interference / alarm</span>
       <span><span class="sw" style="background:var(--noc)"></span>NOC agent</span>
       <span><span class="sw" style="background:var(--ar)"></span>AgentRAN / MCP</span>
@@ -171,7 +171,8 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2
         <tr><td>gNB → srsUE</td><td>DL IQ samples</td><td>ZMQ 4000</td></tr>
         <tr><td>gNB → E2 shim</td><td>per-UE metrics (SINR, MCS, BLER, rate)</td><td>JSON over websocket :8101</td></tr>
         <tr><td>gNB tap → E2 shim</td><td>per-PRB N+I, RSSI, PUSCH usage, every 500 ms</td><td>JSON over UDP :55555</td></tr>
-        <tr><td>Monitor, NOC tools, MCP → shim</td><td>KPM snapshot, history, blocklist</td><td>REST :8180 (<code>/kpm/snapshot</code>, <code>/control/blocklist</code>)</td></tr>
+        <tr><td>E2 shim → monitor</td><td>KPM report (snapshot + current blocklist), pushed every 1 s</td><td>websocket subscription <code>/kpm/subscribe</code> on :8180, set up once like an E2SM-KPM REPORT subscription</td></tr>
+        <tr><td>NOC tools, MCP → shim</td><td>on-demand snapshot, history, blocklist</td><td>REST :8180 (<code>/kpm/snapshot</code>, <code>/kpm/history</code>, <code>/control/blocklist</code>)</td></tr>
         <tr><td>AgentRAN → MCP server</td><td>4 tools: get KPMs, get / set / clear blocklist</td><td>MCP over stdio (fastmcp)</td></tr>
         <tr><td>MCP → shim → gNB</td><td><code>prb_blocklist_set</code></td><td>REST <code>POST /control/prb_blocklist</code>, then websocket remote command :8101</td></tr>
         <tr><td>NOC agent, AgentRAN → Nemotron</td><td>chat completions with tools</td><td>OpenAI-compatible HTTP, vLLM :8000</td></tr>
@@ -264,7 +265,8 @@ shim, per PRB, over a window of reports:
       <h3>NOC reasoning agent <span class="tag" style="color:var(--noc)">noc_live.py</span></h3>
       <ul>
         <li><b>Prompt:</b> the NeMo-Skills recipe's own <code>prompt_incident.yaml</code> and system prompt, read in place. Its SOP <code>ran_interference_mitigation</code> (RAN-003, 8 steps) is pasted into the user prompt.</li>
-        <li><b>Tools:</b> the recipe's 17 tool schemas. In the recipe they replay recorded answers. Here each one is answered live: alarms by the monitor, RF and KPIs by the shim, <code>apply_configuration</code> by AgentRAN, and site facts by static text.</li>
+        <li><b>Tools:</b> the recipe's 17 tool schemas. In the recipe they replay recorded answers. Here each one is answered live: alarms by the monitor, RF and KPIs by the shim, <code>apply_configuration</code> by AgentRAN, and site facts by static text. <b>Which</b> counters a tool returns is chosen by the alarm type from the counter catalogue (step 5), not by the tool code or the LLM.</li>
+        <li><b>SOP:</b> chosen by the classified alarm type (RAN-003 → <code>ran_interference_mitigation</code>).</li>
         <li><b>Loop:</b> ReAct, up to 20 turns, temperature 0.6. It stops when the model answers without a tool call, and the close code is parsed from that answer.</li>
         <li><b>Can write:</b> only through <code>apply_configuration</code>. <code>execute_remote_action</code> is always denied.</li>
       </ul>
@@ -273,20 +275,63 @@ shim, per PRB, over a window of reports:
       <h3>AgentRAN PRB interference agent <span class="tag" style="color:var(--ar)">interference_agent.py</span></h3>
       <ul>
         <li><b>Framework:</b> AgentRAN <code>BaseAgent</code> + <code>SharedState</code>, which hold the intent, status (running / stopped) and decision history.</li>
-        <li><b>Prompt:</b> the live IoT profile (2-PRB bins), the PUSCH usage map (4-PRB bins), UE KPIs, the current blocklist, its last 4 decisions and the rules. It answers with reasoning, then <code>{"action", "ul_block_ranges", "reasoning"}</code>.</li>
+        <li><b>Prompt:</b> the live IoT profile (2-PRB bins), the PUSCH usage map (4-PRB bins), UE KPIs, the current blocklist, its last 4 decisions and the rules. On a NOC hand-over it also gets the NOC's correlated evidence (interfered ranges, temporal pattern, UE share), which it is told to check against the live counters. It answers with reasoning, then <code>{"action", "ul_block_ranges", "reasoning"}</code>.</li>
         <li><b>Guardrails (code, not LLM):</b> clamp ranges to 0–106, drop malformed ones, merge overlaps, and reject the whole plan if it blocks more than 42 PRBs (40 %).</li>
         <li><b>Runs:</b> on demand from the NOC hand-over, and then every 20 s in closed loop. It re-reads KPIs 8 s after each change.</li>
       </ul>
     </div>
   </div>
-  <p class="callout prose"><b>Intent translation in the verified run.</b> The NOC agent called <code>apply_configuration</code> with <code>config_type: "qos_policy"</code> and asked to "reduce UL MCS target from 28 to 24 … enable ICIC with offset −2 dB". None of that exists on this cell. The hand-over sees the word "interference" and passes the request to AgentRAN as an intent. AgentRAN chose the only lever it has, blocking PRBs 20–35. The tool answer then says plainly that the MCS and ICIC settings were <i>not</i> applied. The NOC agent's closing summary still describes the action as "an ICIC offset and PRB blocklist", so it only partly repeated the correction.</p>
+  <p class="callout prose"><b>Intent translation in the run of 15:15 (before the catalogue).</b> The NOC agent called <code>apply_configuration</code> with <code>config_type: "qos_policy"</code> and asked to "reduce UL MCS target from 28 to 24 … enable ICIC with offset −2 dB". None of that exists on this cell. The hand-over sees the word "interference" and passes the request to AgentRAN as an intent. AgentRAN chose the only lever it has, blocking PRBs 20–35. The tool answer then says plainly that the MCS and ICIC settings were <i>not</i> applied. The NOC agent's closing summary still describes the action as "an ICIC offset and PRB blocklist", so it only partly repeated the correction.</p>
 </section>
+
 
 <section>
   <div class="prose">
-    <div class="step">STEP 5 · THE MESSAGE FLOW</div>
+    <div class="step">STEP 5 · THE COUNTER CATALOGUE</div>
+    <h2>Which counters matter is data, not prompt</h2>
+    <p>A real network has thousands of counters. Neither agent should have to guess which ones matter for an alarm, and the LLM should not invent counter names. So that knowledge lives in one versioned file, <code>telemetry/catalogue.yaml</code>, and it is read in two directions:</p>
+    <ul>
+      <li><b>Counters → alarm type (classification).</b> This is a fault-management job, so the alarm monitor does it. The shim pushes a KPM report every second. On each report the monitor computes a few features and runs every alarm type's detection rule. A match must persist (6 s for RAN-003) before an alarm is raised. The alarm carries its problem code, probable causes, the SOP the NOC agent will follow, and the conditions that matched.</li>
+      <li><b>Alarm type → counters (correlation).</b> This is an investigation job. The NOC recipe tools call <code>catalogue.correlate()</code> for the active alarm type. It fetches the counters mapped to that type and compares each with its value in the 35 s before the onset. It returns them grouped by role:
+        <ul>
+          <li><i>confirm</i> and <i>localise</i> go to <code>query_rf_status</code>;</li>
+          <li><i>impact</i> goes to <code>query_performance</code>;</li>
+          <li><i>rule out</i> goes to <code>query_resource_health</code>.</li>
+        </ul>
+        The same evidence (interfered ranges, temporal pattern, UE share on them) travels with the hand-over to AgentRAN. The same functions are also an MCP server, <code>telemetry/mcp_telemetry.py</code>, for other agents.</li>
+    </ul>
+    <p>Rules and roles are deterministic code over a YAML file, so they can be tested (10 unit tests in <code>telemetry/test_catalogue.py</code>). Adding an alarm type means adding a YAML entry and a test, not editing a prompt.</p>
+  </div>
+  <div class="bench">
+    <div class="controls">
+      <span class="phase" id="cPresets"></span>
+    </div>
+    <div class="controls" id="cInputs"></div>
+    <div class="scroll"><table id="cTable"></table></div>
+    <div class="card detail" id="cDetail" aria-live="polite"></div>
+    <div class="cap">The rules, severities and counter lists are the contents of <code>catalogue.yaml</code>, run by a JavaScript port of <code>catalogue.eval_rule</code> and <code>classify</code>. "Service impact" is derived as in <code>catalogue.features</code>: UL BLER &gt; 10 % or SINR more than 5 dB below the healthy baseline.
+    <ul style="margin:4px 0 0">
+      <li><b>Measured presets</b> (live runs of 2026-11-28): clean, narrowband jammer at alarm time, wideband jammer.</li>
+      <li><b>Approximate preset:</b> mitigated, using measured KPIs with the IoT features carried over from the jammed state.</li>
+      <li><b>Synthetic, as in the unit tests:</b> bad UL without interference, and the wide blocklist.</li>
+    </ul>
+    For the wideband preset, the RTWP rise is approximate; the RAN-004 rule does not use it.</div>
+  </div>
+  <div class="prose">
+    <p><b>What changed in the agents' behaviour.</b> In a re-run of the narrowband scenario with the catalogue (21:39, 2026-11-28):</p>
+    <ul>
+      <li>The NOC agent followed every SOP step, including <code>query_resource_health</code>, which it had skipped before.</li>
+      <li>It asked AgentRAN to "block UL PRBs 20-35", not for MCS or ICIC changes. It still added "set UL power offset +3 dB on affected PRBs", which AgentRAN did not apply.</li>
+      <li>It closed with RAN-003 59 s after the alarm, compared with 75 s before.</li>
+    </ul>
+    <p>A jammer over the whole carrier at INR 8 dB was classified as RAN-004 (high RTWP, MINOR), not RAN-003, and would have opened the <code>ran_high_rtwp_resolution</code> SOP.</p>
+  </div>
+</section>
+<section>
+  <div class="prose">
+    <div class="step">STEP 6 · THE MESSAGE FLOW</div>
     <h2>The verified run, message by message</h2>
-    <p>This is a replay of the real run of 2026-11-28, from jammer on at 15:15:28 to PRB release at 15:17:41. Step through it, or click any arrow. Each step shows who sends what to whom, over which interface, and an excerpt of the real payload. Messages that repeat all the time are shown once: tap reports every 500 ms, monitor polls every 2 s, and AgentRAN's routine reads.</p>
+    <p>This is a replay of the real run of 2026-11-28, from jammer on at 15:15:28 to PRB release at 15:17:41. It was recorded before the counter catalogue existed. The message sequence is the same today; the tool answers now carry catalogue-selected counters grouped by role, and the monitor receives pushed reports instead of polling. Step through it, or click any arrow. Each step shows who sends what to whom, over which interface, and an excerpt of the real payload. Messages that repeat all the time are shown once: tap reports every 500 ms, KPM reports to the monitor every 1 s, and AgentRAN's routine reads.</p>
   </div>
   <div class="bench">
     <div class="controls">
@@ -301,14 +346,14 @@ shim, per PRB, over a window of reports:
 </section>
 
 <section class="prose">
-  <div class="step">STEP 6 · TIMING</div>
+  <div class="step">STEP 7 · TIMING</div>
   <h2>The clocks that set the pace</h2>
   <p>Most of the waiting in the demo comes from a few timers. Each one is there to stop a decision being made on noise or on stale data.</p>
   <div class="scroll"><table>
     <thead><tr><th>Timer</th><th class="r">Value</th><th>Why</th><th>Where</th></tr></thead>
     <tbody>
       <tr><td>Tap report period</td><td class="r">500 ms</td><td>Average many slots per report</td><td><code>period_ms</code>, gNB config</td></tr>
-      <tr><td>Monitor tick / window</td><td class="r">2 s / 8 s</td><td>Smooth KPIs before alarming</td><td><code>alarm_monitor.tick</code></td></tr>
+      <tr><td>KPM report period / window</td><td class="r">1 s / 8 s</td><td>Pushed by the shim; the monitor evaluates each report</td><td><code>REPORT_PERIOD_S</code>, <code>REPORT_WINDOW_S</code></td></tr>
       <tr><td>Alarm persistence</td><td class="r">6 s</td><td>No alarm on a one-report glitch</td><td><code>RAISE_AFTER_S</code></td></tr>
       <tr><td>Alarm clear</td><td class="r">20 s</td><td>Clear only after a stable clean period</td><td><code>CLEAR_AFTER_S</code></td></tr>
       <tr><td>NOC turn (LLM)</td><td class="r">2–26 s</td><td>Turn 1 had 18,798 chars of reasoning</td><td>vLLM</td></tr>
@@ -331,6 +376,7 @@ shim, per PRB, over a window of reports:
     <li><b>Only one control lever.</b> AgentRAN can block UL PRBs and nothing else: no power control, no MCS caps, no DL. Common channels are not affected by the blocklist (SSB, SIB, RAR, Msg3, PUCCH).</li>
     <li><b>Contiguous PUSCH.</b> A block in mid-band wastes the smaller side of the band. Here PRBs 0–19 go idle, which is why the mitigated rate is 56, not 62 Mbps.</li>
     <li><b>LLM output varies.</b> The NOC agent's tool order and wording differ from run to run (in the verified run it called <code>query_topology</code> where the SOP's step 3 names <code>query_resource_health</code>). The guardrails bound what AgentRAN can do. They do not make its choice optimal.</li>
+    <li><b>The catalogue is hand-written.</b> The detection rules are thresholds written for this demo, not vendor or 3GPP alarm definitions; only two counters carry a closest TS 28.552 name. Symptom search (<code>find_counters</code> with free text) is keyword matching, not semantic search. SVC-005 (bad UL without interference) cannot be produced over ZMQ, so only unit tests cover it.</li>
     <li><b>The NOC tools only read, apart from one.</b> All 17 recipe tools answer, from live data or static site facts. Only <code>apply_configuration</code> changes the network, and only through AgentRAN. Other write actions are refused by policy.</li>
   </ul>
 </section>
@@ -358,18 +404,22 @@ const NODES = {
   shim: { x: 470, y: 200, name: 'E2-like shim', sub: 'KPM + control · REST :8180', col: 'meas',
     file: 'e2/ocudu_e2_shim.py',
     what: 'Plays the role of an E2 node / O1 counter feed. It keeps a window of tap reports and UE metrics, averages N+I per PRB in the linear domain, subtracts the learned per-PRB clean baseline to get IoT, finds ranges above the threshold, and computes how much of the UE\'s PUSCH sits on them. Control requests become oCUDU remote commands.',
-    io: ['← metrics ws, ← tap UDP', '→ GET /kpm/snapshot, /kpm/history, /control/blocklist', '← POST /control/prb_blocklist → gNB prb_blocklist_set'] },
+    io: ['← metrics ws, ← tap UDP', '→ pushes kpm_report to subscribers (ws /kpm/subscribe)', '→ GET /kpm/snapshot, /kpm/history, /control/blocklist on request', '← POST /control/prb_blocklist → gNB prb_blocklist_set'] },
+  cat:  { x: 30,  y: 200, name: 'Counter catalogue', sub: 'telemetry/ · YAML + rules', col: 'meas',
+    file: 'telemetry/catalogue.yaml · catalogue.py · mcp_telemetry.py',
+    what: 'The knowledge about counters, in one versioned file: 23 counters (meaning, unit, source, normal range) and 4 alarm types (detection rule, problem code, probable causes, SOP, counters to check by role). catalogue.py runs it both ways: classify (counters → alarm type) for the monitor, and correlate (alarm type → counters compared with their value before the onset) for the NOC tools. The same functions are a read-only MCP server for any agent.',
+    io: ['→ detection rules to the alarm monitor', '→ counters by role to the NOC tools (confirm, localise, impact, rule out, mitigation)', '← reads the shim (snapshot, history, blocklist)'] },
   mon:  { x: 250, y: 200, name: 'Alarm monitor', sub: 'fault management', col: 'alarm',
     file: 'agentran_ocudu/alarm_monitor.py',
-    what: 'An OSS-style threshold alarm. Every 2 s it reads an 8 s snapshot. It raises "High RTWP / UL interference (RAN-003)" when there is an interfered range of at least 3 PRBs and either the carrier-average IoT is over 2 dB, RTWP rose 3 dB, or there is service impact (BLER > 10 % or SINR 5 dB below baseline), held for 6 s. MAJOR with service impact, MINOR without. It also keeps the healthy-KPI baseline the NOC tools compare against.',
-    io: ['→ GET /kpm/snapshot?window=8&threshold_db=12', '→ alarm_raised / _update / _cleared events', '→ starts a NOC session (auto-run on alarm)'] },
+    what: 'An OSS-style threshold-crossing alarm. It subscribes to the shim once and classifies every pushed KPM report (one per second, each aggregated over 8 s) with the catalogue\'s detection rules. RAN-003 (narrowband UL interference): an interfered range of at least 3 PRBs and either carrier-average IoT over 2 dB, RTWP up 3 dB, or service impact (BLER > 10 % or SINR 5 dB below baseline), held for 6 s; MAJOR with service impact, MINOR without. RAN-004 (wideband RTWP), SVC-005 and RAN-018 have their own rules. Each alarm carries its problem code, probable causes, SOP and the conditions that matched. It also keeps the healthy-KPI baseline.',
+    io: ['← kpm_report every 1 s (ws /kpm/subscribe: period 1 s, window 8 s, threshold 12 dB)', '→ alarm_raised / _update / _cleared events', '→ starts a NOC session (auto-run on alarm)'] },
   dash: { x: 700, y: 200, name: 'Demo server + dashboard', sub: 'operator · :7870', col: 'ctl',
     file: 'agentran_ocudu/demo_server.py · static/*.js',
     what: 'Hosts the monitor and both agents in one asyncio process, and carries every event on a bus (SSE /api/events) to the dashboard pages: overview, NOC agent, AgentRAN, message flow. The operator buttons (capture baseline, jammer on/off, run NOC, evaluate now) go through it.',
     io: ['→ interferer control, → shim baseline capture', '← every agent event over the bus'] },
   noc:  { x: 30,  y: 350, name: 'NOC reasoning agent', sub: 'NeMo-Skills recipe, live tools', col: 'noc',
     file: 'agentran_ocudu/noc_live.py  (recipe: ~/Nemo/NemoSkills/recipes/noc-reasoning-agent, read-only)',
-    what: 'Works the incident like a Tier-2 engineer. It uses the recipe\'s own system prompt, prompt_incident.yaml, the 17 tool schemas and the ran_interference_mitigation SOP (8 steps). It runs a ReAct loop: the model reasons, calls one tool, reads the live answer, and repeats until it writes a resolution and a Close Code.',
+    what: 'Works the incident like a Tier-2 engineer. It uses the recipe\'s own system prompt, prompt_incident.yaml and the 17 tool schemas; the SOP is the one the alarm type names (ran_interference_mitigation for RAN-003, 8 steps). Its tools return the counters the catalogue maps to the alarm type. It runs a ReAct loop: the model reasons, calls one tool, reads the live answer, and repeats until it writes a resolution and a Close Code.',
     io: ['→ Nemotron chat + 17 tools', '→ query_alarm (monitor), query_rf_status / performance / verify_recovery (shim)', '→ apply_configuration → AgentRAN hand-over'] },
   llm:  { x: 250, y: 350, name: 'Nemotron-3-Nano', sub: '30B-A3B FP8 · vLLM :8000', col: 'llm',
     file: 'scripts/llm.sh (container edge_llm, shared with MWC27)',
@@ -390,8 +440,10 @@ const EDGES = [
   { a: 'gnb', b: 'ue', col: 'radio', label: 'DL IQ (ZMQ)', d: 'M545 50 Q325 -8 105 50' },
   { a: 'gnb', b: 'shim', col: 'meas', label: 'metrics ws · tap UDP', d: 'M530 100 L530 200', lx: 470, ly: 155 },
   { a: 'shim', b: 'gnb', col: 'ar', label: 'prb_blocklist_set', d: 'M562 200 L562 100', lx: 568, ly: 130, anchor: 'start' },
-  { a: 'mon', b: 'shim', col: 'meas', label: 'GET /kpm/snapshot' , ly: 266 },
-  { a: 'mon', b: 'noc', col: 'alarm', label: 'incident' },
+  { a: 'shim', b: 'mon', col: 'meas', label: 'KPM report · 1 s push', ly: 266 },
+  { a: 'mon', b: 'noc', col: 'alarm', label: 'incident', lx: 262, ly: 292 },
+  { a: 'cat', b: 'mon', col: 'meas', label: 'detection rules', ly: 266 },
+  { a: 'cat', b: 'noc', col: 'meas', label: 'counters by role', d: 'M105 250 L105 350', lx: 112, ly: 310, anchor: 'start' },
   { a: 'noc', b: 'shim', col: 'noc', label: 'live tools', lx: 330, ly: 304 },
   { a: 'noc', b: 'llm', col: 'llm', label: 'chat + tools' , ly: 416 },
   { a: 'ar', b: 'llm', col: 'llm', label: 'prompt' , ly: 416 },
@@ -405,7 +457,7 @@ const ctr = id => [NODES[id].x + 75, NODES[id].y + 25];
 let selNode = 'gnb';
 function drawArch() {
   let s = '<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8 z" fill="context-stroke"/></marker></defs>';
-  [['RADIO · real IQ samples', 40, 850, 'end'], ['MEASUREMENT · counters and alarms', 190, 30, 'start'], ['AGENTS · reasoning and control', 340, 850, 'end']].forEach(([t, y, x, an]) => { s += `<text class="plane" x="${x}" y="${y}" text-anchor="${an}">${t}</text>`; });
+  [['RADIO · real IQ samples', 40, 850, 'end'], ['MEASUREMENT · counters', 190, 850, 'end'], ['AGENTS · reasoning and control', 340, 850, 'end']].forEach(([t, y, x, an]) => { s += `<text class="plane" x="${x}" y="${y}" text-anchor="${an}">${t}</text>`; });
   EDGES.forEach(e => {
     const [x1, y1] = ctr(e.a), [x2, y2] = ctr(e.b), on = e.a === selNode || e.b === selNode;
     const d = e.d || `M${x1} ${y1} L${x2} ${y2}`;
@@ -549,6 +601,88 @@ function drawRE() {
     : 'Within ±2 PRBs of a PUSCH allocation the UE\'s in-band emission would look like interference, so these PRBs are skipped for that slot.';
   $('reRead').innerHTML = `<span>REs used for N+I in this PRB and slot: <b>${meas} of 168</b></span><span>${esc(why)}</span>`;
 }
+const CATALOGUE = {"counters":{"prb_iot_profile":{"name":"UL interference over thermal per PRB","unit":"dB"},"interfered_prb_ranges":{"name":"PRB ranges with IoT above threshold","unit":"[start, stop)"},"carrier_iot":{"name":"Carrier-average IoT","unit":"dB"},"rtwp":{"name":"Received total wideband power (N+I, all PRBs)","unit":"dBm"},"noise_floor":{"name":"Median N+I per PRB","unit":"dBm/PRB"},"interference_temporal":{"name":"Temporal pattern of the interfered PRBs","unit":"text"},"pusch_prb_usage":{"name":"PUSCH PRB usage map","unit":"fraction of UL slots"},"ul_prbs_used":{"name":"UL PRBs carrying PUSCH per slot","unit":"PRBs"},"ue_on_interfered_prbs":{"name":"Share of the UE's PUSCH on interfered PRBs","unit":"%"},"ul_prb_blocklist":{"name":"UL PRB blocklist (scheduler)","unit":"[start, stop)"},"ul_blocked_prbs":{"name":"Blocked UL PRBs","unit":"PRBs"},"ul_sinr":{"name":"UL PUSCH SINR","unit":"dB"},"ul_mcs":{"name":"UL MCS","unit":"index"},"ul_bler":{"name":"UL BLER","unit":"%"},"ul_throughput":{"name":"UL UE throughput","unit":"Mbps"},"ul_buffer":{"name":"UL buffer status (BSR)","unit":"bytes"},"ue_power_headroom":{"name":"UE power headroom","unit":"dB (PHR index)"},"timing_advance":{"name":"Timing advance","unit":"ns"},"dl_cqi":{"name":"DL CQI","unit":"index"},"dl_bler":{"name":"DL BLER","unit":"%"},"late_ul_harqs":{"name":"Late UL HARQs","unit":"count"},"failed_uci_allocs":{"name":"Failed UCI allocations","unit":"count"},"sched_latency":{"name":"Scheduler latency (average)","unit":"us"}},"alarm_types":{"RAN-003":{"name":"High RTWP / UL interference (narrowband)","problem_code":"RAN-003","sop":"ran_interference_mitigation","probable_causes":["External narrowband interferer on part of the UL carrier","Intermodulation or PIM product falling on a PRB range"],"raise_after_s":6,"clear_after_s":20,"detect":{"all":[{"feature":"max_interfered_range_prbs","op":">=","value":3},{"any":[{"feature":"carrier_iot_db","op":">","value":2},{"feature":"rtwp_rise_db","op":">","value":3},{"feature":"service_impact","op":"==","value":true}]}]},"severity":{"MAJOR":{"feature":"service_impact","op":"==","value":true},"default":"MINOR"},"counters":{"confirm":["interfered_prb_ranges","carrier_iot","rtwp"],"localise":["prb_iot_profile","interference_temporal","pusch_prb_usage","ue_on_interfered_prbs","ul_prbs_used"],"impact":["ul_sinr","ul_mcs","ul_bler","ul_throughput","ul_buffer"],"rule_out":["noise_floor","dl_cqi","dl_bler","ue_power_headroom","timing_advance","late_ul_harqs","failed_uci_allocs"],"mitigation":["ul_prb_blocklist","ul_blocked_prbs"]},"needs_baseline":null},"RAN-004":{"name":"High RTWP (wideband UL noise rise)","problem_code":"RAN-004","sop":"ran_high_rtwp_resolution","probable_causes":["Wideband external interference or raised noise floor","RX path fault (LNA / TMA gain, feeder) raising the noise figure"],"raise_after_s":6,"clear_after_s":20,"detect":{"all":[{"feature":"elevated_3db_fraction","op":">=","value":0.6},{"feature":"carrier_iot_db","op":">","value":3},{"feature":"max_interfered_range_prbs","op":"<","value":3}]},"severity":{"MAJOR":{"feature":"service_impact","op":"==","value":true},"default":"MINOR"},"counters":{"confirm":["rtwp","carrier_iot","noise_floor"],"localise":["prb_iot_profile","interference_temporal"],"impact":["ul_sinr","ul_mcs","ul_bler","ul_throughput","ul_buffer"],"rule_out":["interfered_prb_ranges","dl_cqi","dl_bler","ue_power_headroom","late_ul_harqs"],"mitigation":["ul_prb_blocklist"]},"needs_baseline":null},"SVC-005":{"name":"UL quality degradation without interference","problem_code":"SVC-005","sop":"ran_device_issue_resolution","probable_causes":["UE power or coverage limited (low headroom, far from the cell)","UE device or RF front-end problem"],"raise_after_s":10,"clear_after_s":20,"detect":{"all":[{"feature":"service_impact","op":"==","value":true},{"feature":"carrier_iot_db","op":"<","value":1},{"feature":"max_interfered_range_prbs","op":"<","value":3}]},"severity":{"default":"MINOR"},"counters":{"confirm":["ul_bler","ul_sinr","ul_mcs"],"localise":["ue_power_headroom","timing_advance"],"impact":["ul_throughput","ul_buffer"],"rule_out":["carrier_iot","interfered_prb_ranges","dl_cqi","dl_bler","late_ul_harqs"],"mitigation":[]},"needs_baseline":null},"RAN-018":{"name":"Low UL PRB availability","problem_code":"RAN-018","sop":"ran_prb_availability_resolution","probable_causes":["PRBs left blocked after the interference that justified them is gone","Blocklist too wide for the current traffic"],"raise_after_s":300,"clear_after_s":20,"detect":{"all":[{"feature":"ul_blocked_prbs","op":">=","value":27}]},"severity":{"default":"MINOR"},"counters":{"confirm":["ul_prb_blocklist","ul_blocked_prbs"],"localise":["prb_iot_profile","interfered_prb_ranges"],"impact":["ul_throughput","ul_buffer","ul_prbs_used"],"rule_out":["carrier_iot"],"mitigation":["ul_prb_blocklist"]},"needs_baseline":false}}};
+
+/* ================================================================ 5. catalogue rule playground */
+const FEATS = [
+  ['max_interfered_range_prbs', 'Longest PRB range with IoT > 12 dB', 0, 60, 1, 'PRBs'],
+  ['carrier_iot_db', 'Carrier-average IoT', 0, 15, 0.1, 'dB'],
+  ['elevated_3db_fraction', 'Share of PRBs with IoT > 3 dB', 0, 1, 0.01, ''],
+  ['rtwp_rise_db', 'RTWP rise over baseline', 0, 12, 0.1, 'dB'],
+  ['ul_bler_pct', 'UL BLER', 0, 60, 0.5, '%'],
+  ['ul_sinr_drop_db', 'UL SINR drop from baseline', 0, 20, 0.1, 'dB'],
+  ['ul_blocked_prbs', 'Blocked UL PRBs', 0, 60, 1, 'PRBs'],
+];
+const PRESETS = {
+  clean: ['Clean (measured)', { max_interfered_range_prbs: 0, carrier_iot_db: 0.05, elevated_3db_fraction: 0, rtwp_rise_db: 0, ul_bler_pct: 0, ul_sinr_drop_db: 0, ul_blocked_prbs: 0 }],
+  nb: ['Narrowband jammer (measured)', { max_interfered_range_prbs: 16, carrier_iot_db: 4.55, elevated_3db_fraction: 0.2, rtwp_rise_db: 3.46, ul_bler_pct: 40.6, ul_sinr_drop_db: 11.4, ul_blocked_prbs: 0 }],
+  mit: ['Mitigated (approx.)', { max_interfered_range_prbs: 16, carrier_iot_db: 4.5, elevated_3db_fraction: 0.2, rtwp_rise_db: 3.4, ul_bler_pct: 0, ul_sinr_drop_db: 0, ul_blocked_prbs: 16 }],
+  wb: ['Wideband jammer (measured)', { max_interfered_range_prbs: 0, carrier_iot_db: 6.67, elevated_3db_fraction: 0.85, rtwp_rise_db: 6.5, ul_bler_pct: 0.3, ul_sinr_drop_db: 3.8, ul_blocked_prbs: 0 }],
+  ue: ['Bad UL, no interference (synthetic)', { max_interfered_range_prbs: 0, carrier_iot_db: 0.1, elevated_3db_fraction: 0, rtwp_rise_db: 0.2, ul_bler_pct: 25, ul_sinr_drop_db: 13, ul_blocked_prbs: 0 }],
+  blk: ['Wide blocklist (synthetic)', { max_interfered_range_prbs: 0, carrier_iot_db: 0.1, elevated_3db_fraction: 0, rtwp_rise_db: 0, ul_bler_pct: 0, ul_sinr_drop_db: 0, ul_blocked_prbs: 40 }],
+};
+let cPreset = 'nb', cSel = null;
+const cf = Object.assign({ baseline_learned: true }, PRESETS.nb[1]);
+const OPS = { '>': (a, b) => a > b, '>=': (a, b) => a >= b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '==': (a, b) => a === b, '!=': (a, b) => a !== b };
+const leafTxt = (r, f) => { let v = f[r.feature]; if (typeof v === 'number' && !Number.isInteger(v)) v = +v.toFixed(2); return `${r.feature} = ${v} ${r.op} ${r.value}`; };
+// port of catalogue.eval_rule
+function evalRule(rule, f, trace) {
+  if (rule.all) { const sub = rule.all.map(r => evalRule(r, f, trace)); return sub.every(Boolean); }
+  if (rule.any) {
+    let ok = false, local = [];
+    for (const r of rule.any) { const t = []; if (evalRule(r, f, t)) { ok = true; local = local.concat(t); } }
+    if (trace) trace.push(...(ok ? local : [`none of: ${rule.any.filter(r => r.feature).map(r => leafTxt(r, f)).join(', ')}`]));
+    return ok;
+  }
+  const v = f[rule.feature], ok = v !== undefined && v !== null && OPS[rule.op](v, rule.value);
+  if (trace) trace.push(leafTxt(rule, f) + (ok ? '' : ' (not met)'));
+  return ok;
+}
+function classifyJS(f) {
+  return Object.entries(CATALOGUE.alarm_types).map(([id, a]) => {
+    const trace = [];
+    const skipped = (a.needs_baseline ?? true) && !f.baseline_learned;
+    const match = !skipped && evalRule(a.detect, f, trace);
+    let sev = a.severity.default || 'MINOR';
+    for (const [name, r] of Object.entries(a.severity)) if (name !== 'default' && evalRule(r, f)) { sev = name; break; }
+    return { id, a, match, sev, trace, skipped };
+  });
+}
+function initCat() {
+  $('cPresets').innerHTML = Object.entries(PRESETS).map(([k, [l]]) => `<button type="button" data-p="${k}">${esc(l)}</button>`).join('');
+  $('cInputs').innerHTML = FEATS.map(([k, l, lo, hi, st]) => `<label>${esc(l)} <input type="range" id="cf_${k}" min="${lo}" max="${hi}" step="${st}" value="${cf[k]}"><output id="cfo_${k}"></output></label>`).join('')
+    + `<label style="flex:0 1 auto"><input type="checkbox" id="cf_base" checked> per-PRB baseline learned</label>`
+    + `<span class="verdict" id="cImpact"></span>`;
+  document.querySelectorAll('#cPresets button').forEach(b => b.addEventListener('click', () => {
+    cPreset = b.dataset.p; Object.assign(cf, PRESETS[cPreset][1]); cSel = null;
+    FEATS.forEach(([k]) => { $('cf_' + k).value = cf[k]; }); drawCat();
+  }));
+  FEATS.forEach(([k]) => { const el = $('cf_' + k); el.addEventListener('input', () => { cf[k] = +el.value; cPreset = ''; drawCat(); }); });
+  $('cf_base').addEventListener('change', e => { cf.baseline_learned = e.target.checked; cPreset = ''; drawCat(); });
+}
+function drawCat() {
+  cf.service_impact = cf.ul_bler_pct > 10 || cf.ul_sinr_drop_db > 5;
+  document.querySelectorAll('#cPresets button').forEach(b => b.setAttribute('aria-current', String(b.dataset.p === cPreset)));
+  FEATS.forEach(([k, , , , , u]) => { $('cfo_' + k).textContent = cf[k] + (u ? ' ' + u : ''); });
+  $('cImpact').textContent = 'service impact: ' + (cf.service_impact ? 'yes' : 'no');
+  const res = classifyJS(cf), hits = res.filter(r => r.match);
+  if (!cSel || !res.find(r => r.id === cSel)) cSel = (hits[0] || res[0]).id;
+  $('cTable').innerHTML = '<thead><tr><th>Alarm type</th><th>Rule</th><th>Severity</th><th>SOP</th></tr></thead><tbody>'
+    + res.map(r => `<tr data-a="${r.id}" style="cursor:pointer${r.id === cSel ? ';background:var(--soft)' : ''}"><td><b>${r.id}</b> ${esc(r.a.name)}</td>`
+      + `<td>${r.skipped ? '<span class="verdict">skipped: no baseline</span>' : r.match ? '<span class="verdict" style="color:var(--alarm)">MATCH</span>' : 'no match'}</td>`
+      + `<td>${r.match ? r.sev : '—'}</td><td><code>${esc(r.a.sop)}</code></td></tr>`).join('') + '</tbody>';
+  const s = res.find(r => r.id === cSel), a = s.a, C = CATALOGUE.counters;
+  const roleName = { confirm: 'Confirm', localise: 'Localise', impact: 'Impact', rule_out: 'Rule out', mitigation: 'Mitigation' };
+  $('cDetail').innerHTML = `<h3>${s.id} · ${esc(a.name)} ${s.match ? `<span class="tag" style="color:var(--alarm)">${s.sev}</span>` : ''}</h3>`
+    + `<div class="cap">raise after ${a.raise_after_s} s of matching reports · clear after ${a.clear_after_s} s · problem code ${a.problem_code}</div>`
+    + `<div><b>Detection rule on these features:</b></div><ul style="margin:0">${s.trace.map(t => `<li><code>${esc(t)}</code></li>`).join('') || '<li>not evaluated</li>'}</ul>`
+    + `<div><b>Probable causes:</b> ${esc((a.probable_causes || []).join('; '))}</div>`
+    + `<div><b>Counters the NOC tools return for this alarm, by role:</b></div>`
+    + `<div class="scroll"><table><tbody>${Object.entries(a.counters).filter(([, ids]) => ids.length).map(([role, ids]) => `<tr><td style="white-space:nowrap">${roleName[role] || role}</td><td>${ids.map(i => esc(C[i]?.name || i)).join(' · ')}</td></tr>`).join('')}</tbody></table></div>`;
+  document.querySelectorAll('#cTable tr[data-a]').forEach(tr => tr.addEventListener('click', () => { cSel = tr.dataset.a; drawCat(); }));
+}
+initCat();
+drawCat();
 
 /* ================================================================ 5. sequence replay of the verified run */
 const LANES = [['op', 'Operator', 'ctl'], ['itf', 'Interferer', 'alarm'], ['gnb', 'gNB', 'radio'], ['shim', 'E2 shim', 'meas'], ['mon', 'Monitor', 'alarm'],
@@ -571,9 +705,9 @@ const STEPS = [
   ['≈15:15:30', 'jam', 'gnb', 'shim', 'meas', 'tap: IoT +25 dB on PRB 20–35', 'UDP :55555',
     'query_rf_status (10 s mean, 4-PRB groups):\n16-19:4.0  20-23:25.1  24-27:25.1  28-31:25.0  32-35:25.1  36-39:4.2  40-43:2.0 …\nUE PUSCH: 102.0 PRBs per UL slot; 15.7 % of them on PRBs with IoT > 12 dB',
     'The DM-RS holes inside the UE\'s allocation show the jammer even though the UE is transmitting on those PRBs. Link adaptation follows: MCS drops from 28 to 13 and BLER rises to about 40 %.'],
-  ['≈15:15:31', 'alarm', 'mon', 'shim', 'meas', 'GET /kpm/snapshot?window=8&threshold_db=12', 'REST :8180, every 2 s',
-    '"elevated_ranges_detail": [{"prbs": "20-35", "start": 20, "stop": 36, "mean_iot_db": 25.1}],\n"mean_iot_db": 4.53, "rtwp_dbm": -57.12, UE: ul_bler_pct 38.1, ul_sinr_db 14.75',
-    'Alarm condition: an interfered range of 16 PRBs (≥ 3), carrier-average IoT 4.53 dB (> 2 dB), and service impact (BLER > 10 %). It must hold for 6 s.'],
+  ['≈15:15:31', 'alarm', 'shim', 'mon', 'meas', 'kpm_report (pushed every 1 s)', 'websocket subscription /kpm/subscribe (period 1 s, window 8 s, threshold 12 dB)',
+    '{"type": "kpm_report", "seq": …, "window_s": 8,\n"elevated_ranges_detail": [{"prbs": "20-35", "start": 20, "stop": 36, "mean_iot_db": 25.1}],\n"mean_iot_db": 4.53, "rtwp_dbm": -57.12, UE: ul_bler_pct 38.1, ul_sinr_db 14.75',
+    'Alarm condition: an interfered range of 16 PRBs (≥ 3), carrier-average IoT 4.53 dB (> 2 dB), and service impact (BLER > 10 %). It must hold for 6 s. (In the recorded run the monitor still polled GET /kpm/snapshot every 2 s; the shim now pushes the report, and a re-test raised the alarm 7 s after jammer on.)'],
   ['15:15:37', 'alarm', 'mon', 'op', 'alarm', 'alarm_raised ALM-0001 MAJOR', 'event bus → dashboard (SSE)',
     'ALM-0001 High RTWP / UL interference (RAN-003), MAJOR: UL interference over thermal on carrier 1748.2 MHz: carrier-average IoT 4.53 dB (threshold 2.0 dB), RTWP -57.12 dBm. UL BLER 38.1%, UL SINR 14.75 dB. Service impact detected.',
     'Carrier-level, like a real OSS threshold alarm. It does not say which PRBs; finding them is the NOC agent\'s job.'],

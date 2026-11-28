@@ -31,7 +31,7 @@ const NOC_TOOL_BACKEND = {
   create_trouble_ticket: 'mon',
 };
 const NOC_TOOL_VIA = {
-  mon: 'alarm monitor (FM)', shim: 'live KPMs / per-PRB counters (E2 shim)', ar: 'AgentRAN → oCUDU scheduler',
+  mon: 'alarm monitor (FM)', shim: 'counters picked by the alarm type from the counter catalogue, correlated over live E2 shim KPMs', ar: 'AgentRAN → oCUDU scheduler',
   noc: 'static site facts',
 };
 const short = (o, n = 90) => { const s = typeof o === 'string' ? o : JSON.stringify(o); return s.length > n ? s.slice(0, n) + '…' : s; };

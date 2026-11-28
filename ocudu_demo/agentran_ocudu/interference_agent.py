@@ -148,7 +148,7 @@ class PRBInterferenceAgent(BaseAgent):
             "window_s": CONFIG["kpm_window_s"], "threshold_db": CONFIG["iot_threshold_db"]}))
 
     # ------------------------------------------------------------------ decision
-    def _prompt(self, snap: dict, intent: str, request: str | None) -> list:
+    def _prompt(self, snap: dict, intent: str, request: str | None, evidence: dict | None = None) -> list:
         prb = snap.get("prb_interference") or {}
         ues = snap.get("ues") or {}
         history = "\n".join(
@@ -162,6 +162,7 @@ class PRBInterferenceAgent(BaseAgent):
             "the largest free contiguous segment. Decide the UL PRB blocklist that best satisfies the intent.")
         user = f"""Intent: {intent}
 {('Request from NOC: ' + request) if request else ''}
+{('Evidence from the NOC counter correlation (check it against the live counters below): ' + json.dumps(evidence)) if evidence else ''}
 
 Per-PRB UL interference over thermal (IoT = N+I rise over the per-PRB clean baseline), mean over the last
 {prb.get('window_s')} s, dB (PRB range:value):
@@ -223,14 +224,16 @@ Answer with reasoning in plain text, then a final JSON object:
             return self.current_ul_block, notes
         return merged, notes
 
-    async def evaluate(self, trigger: str = "periodic", request: str | None = None) -> dict:
+    async def evaluate(self, trigger: str = "periodic", request: str | None = None,
+                       evidence: dict | None = None) -> dict:
         """Run one sense -> decide -> act -> verify cycle. Returns the decision record."""
         async with self.lock:
             intent = self.state.get_intent(self.agent_type) or DEFAULT_INTENT
             await self._sync_blocklist()
             before = await self._snapshot()
-            messages = self._prompt(before, intent, request)
+            messages = self._prompt(before, intent, request, evidence)
             self.emit("agent_thinking", {"agent": self.agent_type, "trigger": trigger, "request": request,
+                                         "evidence": evidence,
                                          "system": messages[0]["content"], "user": messages[1]["content"]})
             t0 = time.time()
             out = await llm.chat(messages, temperature=0.2, max_tokens=6000)

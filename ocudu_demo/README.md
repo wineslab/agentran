@@ -4,7 +4,7 @@ An end-to-end agentic network demo on one machine. It needs no SDR and no model 
 
 1. A **real 5G SA stack** (oCUDU gNB, srsUE, Open5GS) runs over ZMQ, with a UL channel emulator in between that can inject narrowband interference on any PRB range.
 2. **Standard-style counters** come out of the gNB: per-UE UL SINR/MCS/BLER/throughput (oCUDU JSON metrics), plus a new per-PRB UL noise-plus-interference counter (interference over thermal, IoT) from a PHY-tap plugin.
-3. A **fault-management monitor** raises an RTWP / UL-interference alarm at carrier level, as an OSS threshold alarm would.
+3. A **fault-management monitor** raises an RTWP / UL-interference alarm at carrier level, as an OSS threshold alarm would. The shim pushes it a KPM report every second over a subscription (websocket `/kpm/subscribe`, in the style of an E2SM-KPM REPORT subscription), and the monitor checks the thresholds on each report.
 4. The **NOC reasoning agent** from NeMo-Skills (`recipes/noc-reasoning-agent`) works the incident. It uses the recipe's prompt, its 17 tool schemas and its `ran_interference_mitigation` SOP, running on your local **Nemotron-3-Nano vLLM**. Its tools are answered from the **live network** instead of replayed work logs. It localises the interference to PRBs and decides to blank them.
 5. Its `apply_configuration` hands the intent to the **AgentRAN PRB interference agent** (BaseAgent/SharedState, MCP tools, Nemotron). That agent picks the UL PRB blocklist under guardrails and pushes it to the **oCUDU scheduler** at runtime (`prb_blocklist_set`). It then verifies the KPIs and keeps supervising in closed loop. When the interferer goes away, it releases the PRBs.
 
@@ -33,7 +33,11 @@ An end-to-end agentic network demo on one machine. It needs no SDR and no model 
 | `agentran_ocudu/interference_agent.py` | AgentRAN PRB interference agent (closed loop / on demand) |
 | `agentran_ocudu/mcp_ocudu.py` | MCP server with the oCUDU control tools (counterpart of `mcp_local_UL.py`) |
 | `agentran_ocudu/noc_live.py` | NOC agent: recipe prompt, tools and SOP, live tool backends |
-| `agentran_ocudu/alarm_monitor.py` | RTWP / UL-interference alarm, KPI baseline |
+| `agentran_ocudu/alarm_monitor.py` | Classifies every pushed KPM report (1 s period, 8 s window) into alarm types with the catalogue's detection rules; raise / clear lifecycle per type; KPI baseline |
+| `telemetry/catalogue.yaml` | Counter and alarm catalogue: what each counter means and where it comes from; per alarm type the detection rule, problem code, probable causes, SOP and the counters to check by role |
+| `telemetry/catalogue.py` | Deterministic logic over the catalogue: `classify` (counters → alarm type), `find_counters`, `get_counters`, `correlate` (alarm → counters, compared with the value before the onset) |
+| `telemetry/mcp_telemetry.py` | The same functions as a read-only MCP server for any agent |
+| `telemetry/test_catalogue.py` | Classification and lookup tests on synthetic reports (`python -m telemetry.test_catalogue`) |
 | `agentran_ocudu/demo_server.py`, `static/` | Orchestrator + dashboard (:7870): overview, NOC-agent page, AgentRAN page, message flow |
 | `scripts/ran.sh`, `scripts/demo.sh` | Start/stop the RAN, and the whole demo |
 | `scripts/llm.sh` | Start/stop Nemotron in vLLM (`up/down/status/logs/wait`), launched as in the MWC27 orchestrator (container `edge_llm`); ready in about 75 s |
@@ -51,6 +55,39 @@ An end-to-end agentic network demo on one machine. It needs no SDR and no model 
   * On PRBs without PUSCH or PUCCH: the mean RE power. A ±2 PRB guard next to a PUSCH allocation keeps the UE's own in-band emission out.
   * Inside the UE's PUSCH allocation: the empty DM-RS REs. oCUDU leaves both DM-RS CDM groups without data, so in DM-RS symbols the odd subcarriers of a single-port PUSCH carry no signal, only N+I. Interference is therefore measured even when the UE uses every PRB.
   * The PUSCH usage map (`pusch_use`) is the fraction of UL slots in which each PRB carried PUSCH. It shows where the scheduler put the UE.
+
+## Counters and alarms: the catalogue
+
+Knowledge about counters lives in one versioned file, `telemetry/catalogue.yaml`, and is used in two directions:
+
+* **Counters → alarm type (classification)** happens in the fault-management layer.
+  * The alarm monitor runs every alarm type's detection rule on each pushed KPM report.
+  * A match must persist (6 s for RAN-003) before an alarm is raised. Each type clears on its own timer.
+  * The alarm carries its problem code, probable causes, the SOP to use and the rule conditions that matched.
+  * The NOC agent therefore gets a classified alarm, and the alarm type selects the SOP. It is no longer fixed by `NOC_FAULT_CATEGORY`.
+* **Alarm type → counters (correlation)** is used when the NOC agent investigates.
+  * The recipe tools `query_rf_status`, `query_performance` and `query_resource_health` no longer return hand-picked counters.
+  * They call `catalogue.correlate()` for the active alarm type. It fetches the mapped counters and compares each with its value in the 35 s before the onset. It returns them grouped by role:
+
+    | Role | What the counters show | Tool that returns them |
+    |---|---|---|
+    | confirm, localise | Interfered PRB ranges, temporal pattern, where the UE is scheduled | `query_rf_status` |
+    | impact | SINR, MCS, BLER, throughput, buffer | `query_performance` |
+    | rule out | DL quality, UE power headroom, TA, scheduler health | `query_resource_health` |
+    | mitigation | Current blocklist | `query_rf_status` |
+
+  * The hand-over to AgentRAN carries that evidence (interfered ranges, temporal pattern, UE share on them). AgentRAN checks it against its own live counters.
+
+Alarm types in the catalogue today:
+
+| Type | Detects | SOP | Can be triggered in this setup |
+|---|---|---|---|
+| RAN-003 | Narrowband UL interference: ≥ 3 contiguous PRBs with IoT > 12 dB, plus a carrier IoT rise or service impact | `ran_interference_mitigation` | Jammer on a PRB range |
+| RAN-004 | Wideband RTWP rise: ≥ 60 % of PRBs above 3 dB IoT and carrier IoT > 3 dB, with no narrowband range | `ran_high_rtwp_resolution` | Jammer over the whole carrier at moderate INR |
+| SVC-005 | UL quality degraded without any IoT rise (coverage, UE power, device) | `ran_device_issue_resolution` | Not reproducible over ZMQ (unit tests only) |
+| RAN-018 | ≥ 27 UL PRBs blocked for 5 min | `ran_prb_availability_resolution` | A wide or forgotten blocklist |
+
+To add an alarm type, add its rule, SOP and counters to the YAML and add a test case. No code change is needed unless it needs a new feature in `catalogue.features()`.
 
 ## Running it
 

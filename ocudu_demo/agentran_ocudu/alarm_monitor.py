@@ -1,115 +1,158 @@
-"""Fault-management side: turns live counters into an RTWP / UL-interference alarm, like an OSS threshold alarm.
+"""Fault-management side: classifies live counters into alarm types, like an OSS threshold-crossing alarm.
 
-The alarm is raised at carrier level (RTWP rise + service impact), so locating the interfered PRBs is left to the
-NOC agent's investigation. While the cell is healthy and unmitigated, the monitor keeps the KPI baseline that the
-NOC tools compare against.
+The shim pushes a KPM report every REPORT_PERIOD_S over a subscription (like an E2SM-KPM REPORT subscription or
+O1 PM streaming). On every report the monitor runs the catalogue's detection rules (telemetry/catalogue.yaml):
+counters -> alarm type (problem code, probable causes, SOP), with a persistence filter before raising and a clear
+timer per type. The alarm is carrier level; locating the interfered PRBs is left to the NOC investigation. While
+the cell is healthy and unmitigated, the monitor keeps the KPI baseline the rules and the NOC tools compare against.
 """
 
 import asyncio
+import json
 import os
+import sys
 import time
+from pathlib import Path
 
-import httpx
+import websockets
 
-SHIM = os.environ.get("OCUDU_SHIM_URL", "http://127.0.0.1:8180")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from telemetry import catalogue  # noqa: E402
 
-IOT_THRESHOLD_DB = 12.0   # PRB considered interfered (IoT rise over its clean baseline)
-MIN_RANGE_PRBS = 3        # ignore isolated PRBs
-RTWP_RISE_DB = 3.0        # carrier-level RTWP alarm threshold over baseline
-MEAN_IOT_ALARM_DB = 2.0   # carrier-average IoT alarm threshold
-CLEAR_AFTER_S = 20.0
-RAISE_AFTER_S = 6.0        # persistence filter before an alarm is raised
+SHIM_WS = os.environ.get("OCUDU_SHIM_WS", "ws://127.0.0.1:8180/kpm/subscribe")
+
+IOT_THRESHOLD_DB = catalogue.IOT_THRESHOLD_DB  # PRB considered interfered (IoT rise over its clean baseline)
+_R3 = catalogue.CAT["alarm_types"]["RAN-003"]
+MIN_RANGE_PRBS = 3         # documented values of the RAN-003 rule (the rule itself is in catalogue.yaml)
+RTWP_RISE_DB = 3.0
+MEAN_IOT_ALARM_DB = 2.0
+RAISE_AFTER_S = _R3["raise_after_s"]
+CLEAR_AFTER_S = _R3["clear_after_s"]
+REPORT_PERIOD_S = 1.0      # KPM report period requested from the shim
+REPORT_WINDOW_S = 8.0      # aggregation window of each report
+SEV_RANK = {"CRITICAL": 3, "MAJOR": 2, "MINOR": 1, "WARNING": 0}
+CELL_TXT = "carrier 1748.2 MHz (gNB-OCUDU-01/Cell-1)"
 
 
 class AlarmMonitor:
     def __init__(self, emit, on_alarm=None):
         self.emit = emit
         self.on_alarm = on_alarm
-        self.http = httpx.AsyncClient(timeout=10)
+        self.subscription = None   # {"id", "report_period_s", ...} while subscribed
+        self.reports = 0
+        self.last_report_t = None
         self.baseline_kpis = None
         self.baseline_rtwp = None
-        self.alarm = None
+        self.baseline_floor = None
+        self.alarms = {}           # alarm type -> active alarm
+        self.pending = {}          # alarm type -> first time its rule matched (persistence filter)
+        self.clear_since = {}      # alarm type -> first time its rule stopped matching
         self.history = []
         self.counter = 0
-        self.clear_since = None
-        self.pending_since = None
         self.auto_noc = False
         self.last_status = {}
 
+    @property
+    def alarm(self):
+        """The most severe active alarm (the one an incident is opened for)."""
+        if not self.alarms:
+            return None
+        return max(self.alarms.values(), key=lambda a: (SEV_RANK.get(a["severity"], 0), -a["raised_at"]))
+
     def active_alarms(self):
-        return [self.alarm] if self.alarm else []
+        return sorted(self.alarms.values(), key=lambda a: -SEV_RANK.get(a["severity"], 0))
+
+    def baseline(self):
+        b = dict(self.baseline_kpis or {})
+        b["rtwp_dbm"] = self.baseline_rtwp
+        b["noise_floor_dbm"] = self.baseline_floor
+        return b
 
     async def run(self):
+        """Keep a KPM subscription to the shim open and evaluate every pushed report."""
         while True:
             try:
-                await self.tick()
+                async with websockets.connect(SHIM_WS, max_size=None, open_timeout=5) as ws:
+                    await ws.send(json.dumps({"report_period_s": REPORT_PERIOD_S, "window_s": REPORT_WINDOW_S,
+                                              "threshold_db": IOT_THRESHOLD_DB}))
+                    async for raw in ws:
+                        msg = json.loads(raw)
+                        if msg.get("type") == "subscription_ok":
+                            self.subscription = msg
+                            print(f"[alarm-monitor] KPM subscription {msg['id']}: report every "
+                                  f"{msg['report_period_s']} s, window {msg['window_s']} s", flush=True)
+                        elif msg.get("type") == "kpm_report":
+                            self.reports += 1
+                            self.last_report_t = time.time()
+                            try:
+                                self.on_report(msg)
+                            except Exception as e:  # noqa: BLE001
+                                self.last_status = {"error": f"evaluating report: {e!r}"}
             except Exception as e:  # noqa: BLE001
-                self.last_status = {"error": str(e)}
+                self.last_status = {"error": f"KPM subscription to {SHIM_WS} lost: {e}"}
+            self.subscription = None
             await asyncio.sleep(2)
 
-    async def tick(self):
-        snap = (await self.http.get(f"{SHIM}/kpm/snapshot",
-                                    params={"window": 8, "threshold_db": IOT_THRESHOLD_DB})).json()
+    def on_report(self, snap: dict):
+        """Classify one KPM report and run the raise / update / clear lifecycle per alarm type."""
+        now = time.time()
         prb = snap.get("prb_interference") or {}
-        ues = list((snap.get("ues") or {}).values())
-        ue = ues[0] if ues else {}
-        try:
-            blk = (await self.http.get(f"{SHIM}/control/blocklist")).json().get("ul", [])
-        except Exception:  # noqa: BLE001
-            blk = []
-        interfered = [r for r in (prb.get("elevated_ranges_detail") or [])
-                      if r["stop"] - r["start"] >= MIN_RANGE_PRBS]
-        rtwp = prb.get("rtwp_dbm")
+        ue = catalogue._first_ue(snap)
+        f = catalogue.features(snap, self.baseline())
+        matches = {m["type"]: m for m in catalogue.classify(snap, self.baseline())}
         kpi = {k: ue.get(k) for k in ("ul_sinr_db", "ul_bler_pct", "ul_mcs", "ul_brate_mbps")}
-        impact = bool(ue) and ((ue.get("ul_bler_pct") or 0) > 10 or (
-            self.baseline_kpis and ue.get("ul_sinr_db") is not None and
-            ue["ul_sinr_db"] < (self.baseline_kpis.get("ul_sinr_db") or 0) - 5))
-        mean_iot = prb.get("mean_iot_db")
-        rtwp_high = (mean_iot is not None and mean_iot > MEAN_IOT_ALARM_DB) or (
-            rtwp is not None and self.baseline_rtwp is not None and rtwp > self.baseline_rtwp + RTWP_RISE_DB)
-        self.last_status = {"interfered": interfered, "impact": impact, "rtwp": rtwp, "mean_iot_db": mean_iot,
-                            "rtwp_high": rtwp_high,
-                            "blocklist": blk, "kpi": kpi}
+        self.last_status = {"matching": {t: m["severity"] for t, m in matches.items()},
+                            "pending": {t: round(now - t0, 1) for t, t0 in self.pending.items()},
+                            "interfered": prb.get("elevated_ranges_detail") or [], "impact": f["service_impact"],
+                            "rtwp": prb.get("rtwp_dbm"), "mean_iot_db": prb.get("mean_iot_db"),
+                            "blocklist": (snap.get("blocklist") or {}).get("ul", []), "kpi": kpi,
+                            "features": {k: v for k, v in f.items() if not isinstance(v, list)}}
 
-        healthy = ue and not interfered and not impact and not blk and not self.alarm
+        # healthy and unmitigated: learn the baseline the rules and the NOC tools compare against
+        healthy = (ue and not matches and not self.alarms and not f["interfered_prbs"] and not f["service_impact"]
+                   and not f["ul_blocked_prbs"])
         if healthy and (ue.get("ul_brate_mbps") or 0) > 0.5:
             self.baseline_kpis = {k: ue.get(k) for k in ("ul_sinr_db", "ul_bler_pct", "ul_mcs", "ul_brate_mbps",
                                                           "ul_bsr_bytes", "dl_cqi", "dl_brate_mbps", "dl_bler_pct")}
-            self.baseline_rtwp = rtwp
+            self.baseline_rtwp = prb.get("rtwp_dbm")
+            self.baseline_floor = prb.get("noise_floor_dbm_per_prb")
 
-        learned = prb.get("baseline") == "per-PRB learned"
-        active = learned and bool(interfered) and (rtwp_high or impact)
-        if active and not self.alarm:
-            self.pending_since = self.pending_since or time.time()
-            if time.time() - self.pending_since < RAISE_AFTER_S:
-                return
-        if not active:
-            self.pending_since = None
-        if active:
-            self.clear_since = None
-            sev = "MAJOR" if impact else "MINOR"
-            text = (f"UL interference over thermal on carrier 1748.2 MHz: carrier-average IoT {mean_iot} dB "
-                    f"(threshold {MEAN_IOT_ALARM_DB} dB), RTWP {rtwp} dBm. "
-                    f"UL BLER {kpi['ul_bler_pct']}%, UL SINR {kpi['ul_sinr_db']} dB."
-                    + (" Service impact detected." if impact else " No service impact (mitigated)."))
-            if not self.alarm:
+        for t in list(self.pending):
+            if t not in matches:
+                del self.pending[t]
+        for t, m in matches.items():
+            self.clear_since.pop(t, None)
+            text = (f"{m['name']} on {CELL_TXT}: carrier-average IoT {prb.get('mean_iot_db')} dB, RTWP "
+                    f"{prb.get('rtwp_dbm')} dBm, UL BLER {kpi['ul_bler_pct']}%, UL SINR {kpi['ul_sinr_db']} dB. "
+                    + ("Service impact detected." if f["service_impact"] else "No service impact."))
+            a = self.alarms.get(t)
+            if a is None:
+                self.pending.setdefault(t, now)
+                if now - self.pending[t] < m["raise_after_s"]:
+                    continue
                 self.counter += 1
-                self.alarm = {"id": f"ALM-{self.counter:04d}", "name": "High RTWP / UL interference (RAN-003)",
-                              "severity": sev, "raised_at": time.time(), "text": text, "kpi": kpi,
-                              "baseline": dict(self.baseline_kpis or {}), "rtwp": rtwp}
-                self.history.append(dict(self.alarm))
-                self.emit("alarm_raised", self.alarm)
-                if self.auto_noc and self.on_alarm:
-                    asyncio.create_task(self.on_alarm(self.alarm))
+                a = {"id": f"ALM-{self.counter:04d}", "type": t, "name": f"{m['name']} ({m['problem_code']})",
+                     "problem_code": m["problem_code"], "sop": m["sop"], "probable_causes": m["probable_causes"],
+                     "severity": m["severity"], "clear_after_s": m["clear_after_s"], "raised_at": now, "onset_t": self.pending.pop(t), "text": text,
+                     "evidence": m["evidence"], "kpi": kpi, "baseline": dict(self.baseline_kpis or {}),
+                     "rtwp": prb.get("rtwp_dbm")}
+                self.alarms[t] = a
+                self.history.append(dict(a))
+                self.emit("alarm_raised", a)
+                if self.auto_noc and self.on_alarm and a is self.alarm:
+                    asyncio.create_task(self.on_alarm(a))
             else:
-                changed = self.alarm["severity"] != sev
-                self.alarm.update(severity=sev, text=text, kpi=kpi, rtwp=rtwp)
+                changed = a["severity"] != m["severity"]
+                a.update(severity=m["severity"], text=text, kpi=kpi, rtwp=prb.get("rtwp_dbm"), evidence=m["evidence"])
                 if changed:
-                    self.emit("alarm_update", self.alarm)
-        elif self.alarm:
-            self.clear_since = self.clear_since or time.time()
-            if time.time() - self.clear_since > CLEAR_AFTER_S:
-                cleared = dict(self.alarm, cleared_at=time.time())
+                    self.emit("alarm_update", a)
+
+        for t in list(self.alarms):
+            if t in matches:
+                continue
+            self.clear_since.setdefault(t, now)
+            if now - self.clear_since[t] > self.alarms[t].get("clear_after_s", CLEAR_AFTER_S):
+                cleared = dict(self.alarms.pop(t), cleared_at=now)
+                self.clear_since.pop(t, None)
                 self.history.append(cleared)
-                self.alarm = None
                 self.emit("alarm_cleared", cleared)

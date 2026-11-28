@@ -6,6 +6,11 @@ the recipe directory, and the ReAct loop runs against the local Nemotron vLLM se
 answers come from: instead of replaying an engineer's work log, every tool is answered from the live network
 (E2-like shim KPMs and per-PRB counters, AlarmMonitor alarms), and `apply_configuration` hands the mitigation to
 the AgentRAN PRB interference agent, which changes the oCUDU scheduler.
+
+Which counters each tool returns is not decided here: the alarm's type selects them from the counter catalogue
+(telemetry/catalogue.yaml), grouped by role (confirm, localise, impact, rule out, mitigation), and
+telemetry.catalogue.correlate() fetches them and marks which ones deviate from their value before the onset.
+The alarm type also selects the SOP (fault_category).
 """
 
 import asyncio
@@ -13,13 +18,17 @@ import importlib.util
 import json
 import os
 import re
-import statistics
 import time
 from pathlib import Path
+
+import sys
 
 import httpx
 
 from . import llm
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from telemetry import catalogue  # noqa: E402
 
 RECIPE = Path(os.environ.get("NOC_RECIPE_DIR",
                              Path.home() / "Nemo/NemoSkills/recipes/noc-reasoning-agent")).expanduser()
@@ -61,9 +70,9 @@ def recipe_tools():
 def build_incident_row(alarm: dict, number: int) -> dict:
     k = alarm.get("kpi", {})
     b = alarm.get("baseline", {})
-    summary = (f"Uplink service degradation on {CELL}: UL BLER {k.get('ul_bler_pct')}%, UL SINR "
-               f"{k.get('ul_sinr_db')} dB (baseline {b.get('ul_sinr_db')} dB), UL MCS {k.get('ul_mcs')} "
-               f"(baseline {b.get('ul_mcs')}). RTWP/UL interference threshold alarm raised on the carrier.")
+    summary = (f"{alarm.get('name', 'RTWP/UL interference threshold alarm')} on {CELL}: UL BLER "
+               f"{k.get('ul_bler_pct')}%, UL SINR {k.get('ul_sinr_db')} dB (baseline {b.get('ul_sinr_db')} dB), UL MCS "
+               f"{k.get('ul_mcs')} (baseline {b.get('ul_mcs')}).")
     return {
         "incident_identifier": f"INC-LIVE-{number:05d}",
         "geographical_territory": "Lab",
@@ -77,7 +86,7 @@ def build_incident_row(alarm: dict, number: int) -> dict:
         "incident_summary": summary,
         "detection_timestamp": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(alarm.get("raised_at", time.time()))),
         "responsible_team": "NOC Tier-2 RAN",
-        "fault_category": FAULT_CATEGORY,
+        "fault_category": alarm.get("sop") or FAULT_CATEGORY,
     }
 
 
@@ -112,6 +121,15 @@ class LiveTools:
         except Exception:  # noqa: BLE001
             return {}
 
+    def _alarm_type(self):
+        a = self.monitor.alarm
+        return (a or {}).get("type") or "RAN-003", (a or {}).get("onset_t")
+
+    async def _corr(self, roles, window=10):
+        t, onset = self._alarm_type()
+        res = await catalogue.correlate(t, onset, window, self.http)
+        return res, catalogue.correlation_txt(res, roles)
+
     @staticmethod
     def _ue(snap):
         ues = list((snap.get("ues") or {}).values())
@@ -124,47 +142,6 @@ class LiveTools:
                 ("DL CQI", "dl_cqi"), ("DL throughput (Mbps)", "dl_brate_mbps"), ("DL BLER (%)", "dl_bler_pct")]
         out = [f"{label}: {ue.get(k)} (baseline {base.get(k, 'n/a')})" for label, k in rows]
         return f"Connected UEs: {len(snap.get('ues') or {})}\n" + "\n".join(out)
-
-    def _iot_profile(self, prb, bin_size=4):
-        iot = prb.get("iot_db") or []
-        parts = []
-        for s in range(0, len(iot), bin_size):
-            vals = [v for v in iot[s:s + bin_size] if v is not None]
-            parts.append(f"{s}-{min(s + bin_size, len(iot)) - 1}:{round(statistics.mean(vals), 1) if vals else 'na'}")
-        return " ".join(parts)
-
-    async def _temporal(self, ranges):
-        """Onset time and constant vs intermittent behaviour of the interfered PRBs (500 ms reports, last 120 s)."""
-        if not ranges:
-            return "n/a"
-        hist = (await self.http.get(f"{SHIM}/kpm/history", params={"seconds": 120})).json().get("prb", [])
-        series = []
-        for h in hist:
-            if not h.get("iot_db"):
-                continue
-            vals = [h["iot_db"][i] for a, b in ranges for i in range(a, b) if h["iot_db"][i] is not None]
-            if vals:
-                series.append((h["t"], statistics.mean(vals)))
-        if len(series) < 5:
-            return "insufficient history"
-        # Onset: first report of the current uninterrupted run of high-IoT reports (allowing short gaps).
-        onset, gap = None, 0
-        for t, v in reversed(series):
-            if v > 6:
-                onset, gap = t, 0
-            else:
-                gap += 1
-                if gap > 4:
-                    break
-        if onset is None:
-            return "not present in the latest reports"
-        active = [v for t, v in series if t >= onset]
-        duty = sum(1 for v in active if v > 6) / len(active)
-        sd = statistics.pstdev(active) if len(active) > 1 else 0.0
-        kind = ("constant (present in every report since onset)" if duty > 0.9 and sd < 3 else
-                "intermittent / pulsed" if duty < 0.7 else "fluctuating")
-        return (f"{kind}; onset {int(time.time() - onset)} s ago, mean {statistics.mean(active):.1f} dB, "
-                f"std {sd:.1f} dB, present in {duty * 100:.0f}% of {len(active)} reports since onset")
 
     async def call(self, name: str, args: dict) -> str:
         fn = getattr(self, f"t_{name}", None)
@@ -182,9 +159,12 @@ class LiveTools:
             return f"No active alarms on {site_or_element_id or SITE}."
         lines = []
         for a in alarms:
+            age = int(time.time() - a["raised_at"])
             lines.append(f"{a['id']} {a['name']} | Severity: {a['severity']} | Element: {CELL} | Active "
-                         f"{int((time.time() - a['raised_at']) / 60)} min {int(time.time() - a['raised_at']) % 60} s"
-                         f" | {a['text']}")
+                         f"{age // 60} min {age % 60} s | {a['text']}\n"
+                         f"  Problem code: {a.get('problem_code')} | Probable causes: "
+                         f"{'; '.join(a.get('probable_causes') or [])}\n"
+                         f"  Detection rule matched on: {'; '.join(a.get('evidence') or [])}")
         return "\n".join(lines)
 
     async def t_query_resource_health(self, element_id: str = "", **_):
@@ -195,21 +175,16 @@ class LiveTools:
                 f"{CELL}: state ACTIVE ({CELL_DESC}). Connected UEs: {len(snap.get('ues') or {})}.\n"
                 f"Scheduler latency avg {cell.get('average_latency')} us (max {cell.get('max_latency')} us), "
                 f"failed UCI allocations {cell.get('nof_failed_uci_allocs')}, late UL HARQs {cell.get('late_ul_harqs')}.\n"
-                "Neighbour cells: none configured on this carrier (single-cell site); no co-site cells on band n3.")
+                "Neighbour cells: none configured on this carrier (single-cell site); no co-site cells on band n3.\n"
+                + (await self._corr(("rule_out",)))[1])
 
     async def t_query_performance(self, metric_type: str = "", **_):
-        snap = await self._snap(10)
-        prb = snap.get("prb_interference") or {}
         m = (metric_type or "").lower()
-        if any(k in m for k in ("interf", "noise", "rtwp", "iot", "rssi", "prb")):
-            return (f"UL noise/interference KPIs ({prb.get('window_s')} s average):\n"
-                    f"RTWP (total UL N+I): {prb.get('rtwp_dbm')} dBm (baseline {self.monitor.baseline_rtwp} dBm)\n"
-                    f"Median N+I per PRB: {prb.get('noise_floor_dbm_per_prb')} dBm\n"
-                    f"Mean IoT over all PRBs: {prb.get('mean_iot_db')} dB; PRBs with IoT > 12 dB: "
-                    f"{prb.get('elevated_prb_count')} of {prb.get('nof_prb')}\n"
-                    f"Average PRBs occupied by PUSCH/PUCCH: {prb.get('avg_occupied_prbs')}\n"
-                    "Per-PRB IoT detail is available from the RF/sector status (query_rf_status).")
-        return f"KPIs ({snap.get('window_s')} s average) on {CELL}:\n" + self._kpi_table(snap)
+        roles = ("confirm", "impact") if any(k in m for k in ("interf", "noise", "rtwp", "iot", "rssi", "prb")) \
+            else ("impact",)
+        res, txt = await self._corr(roles)
+        return (f"Counters for alarm type {res.get('alarm_type')} ({res.get('name')}), {res.get('window_s')} s "
+                f"average, compared with the 35 s before the alarm onset:\n{txt}")
 
     async def t_query_topology(self, element_id: str = "", **_):
         return (f"{SITE} hosts {GNB} with one cell ({CELL}). Upstream: N2/N3 to the 5GC (10.63.1.2), status up. "
@@ -217,20 +192,12 @@ class LiveTools:
                 "in the area. No common alarms on upstream devices.")
 
     async def t_query_rf_status(self, sector_or_antenna_id: str = "", **_):
-        snap = await self._snap(10)
-        prb = snap.get("prb_interference") or {}
-        ranges = prb.get("elevated_prb_ranges") or []
-        blk = await self._blocklist()
+        res, txt = await self._corr(("confirm", "localise", "mitigation"))
         return (f"Sector {SECTOR} ({CELL}): antenna/feeder OK, VSWR 1.1:1, PA output nominal, RX path gain nominal, "
                 "no RF hardware alarms.\n"
-                f"UL per-PRB interference over thermal (IoT, dB rise over the clean per-PRB baseline), 10 s average, "
-                f"PRB groups of 4 (PRB range:IoT):\n{self._iot_profile(prb)}\n"
-                f"PRB ranges with IoT > 12 dB: {json.dumps(prb.get('elevated_ranges_detail'))}\n"
-                f"Temporal pattern of the high-IoT PRBs: {await self._temporal(ranges)}\n"
-                f"UE PUSCH allocation: on average {prb.get('ul_prbs_used_avg')} PRBs per UL slot; "
-                f"{prb.get('ue_on_interfered_pct')}% of the UE's PUSCH PRBs fall on the PRB ranges with IoT > 12 dB "
-                "(the scheduler is not interference-aware, so the UE's transport blocks span the interfered PRBs).\n"
-                f"Current UL PRB scheduling blocklist: {json.dumps(blk.get('ul', []))}")
+                f"Counters selected for alarm type {res.get('alarm_type')} ({res.get('name')}), "
+                f"{res.get('window_s')} s average (IoT = rise of N+I over the clean per-PRB baseline; "
+                f"PRB profiles as range:value):\n{txt}")
 
     async def t_query_external_factors(self, site_or_area: str = "", **_):
         return (f"{site_or_area or SITE}: no planned maintenance or change windows, no weather alerts, no utility "
@@ -246,7 +213,14 @@ class LiveTools:
             self.agent.state.set_intent(self.agent.agent_type, (
                 "Mitigate the uplink interference reported by the NOC: keep PUSCH off interfered PRBs while "
                 "maximising usable uplink capacity, and release PRBs once the interference is gone."))
-            rec = await self.agent.evaluate(trigger="noc", request=req)
+            res, _ = await self._corr(("confirm", "localise"))
+            loc = res.get("roles", {}).get("localise", {}) | res.get("roles", {}).get("confirm", {})
+            ev = {"alarm": (self.monitor.alarm or {}).get("id"), "alarm_type": res.get("alarm_type"),
+                  "interfered_prb_ranges": loc.get("interfered_prb_ranges", {}).get("value"),
+                  "temporal_pattern": loc.get("interference_temporal", {}).get("value"),
+                  "ue_on_interfered_pct": loc.get("ue_on_interfered_prbs", {}).get("value"),
+                  "verdict": res.get("verdict")}
+            rec = await self.agent.evaluate(trigger="noc", request=req, evidence=ev)
             # Keep watching in closed loop so PRBs are released when the interference disappears.
             self.agent.state.set_status(self.agent.agent_type, "running")
             self.emit("agent_mode", {"closed_loop": True, "source": "noc"})
@@ -280,7 +254,8 @@ class LiveTools:
         return (f"{verdict} on {CELL}.\n{self._kpi_table(snap)}\n"
                 f"UL interference: PRB ranges with IoT > 12 dB {prb.get('elevated_prb_ranges')}, current UL PRB "
                 f"blocklist {blk.get('ul', [])}. Alarm state: "
-                f"{[a['id'] + ' ' + a['severity'] for a in self.monitor.active_alarms()] or 'cleared'}.")
+                f"{[a['id'] + ' ' + a['severity'] for a in self.monitor.active_alarms()] or 'cleared'}.\n"
+                f"Counter correlation: {(await self._corr(('impact',)))[0].get('verdict')}")
 
     async def t_create_trouble_ticket(self, priority: str = "", team: str = "", issue_details: str = "", **_):
         tid = f"TT-{int(time.time()) % 100000:05d}"

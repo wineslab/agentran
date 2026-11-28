@@ -146,7 +146,8 @@ async def state():
         "baseline_at": bfile.stat().st_mtime if bfile.exists() else None,
         "noc": {"running": noc["running"], "count": noc["count"]},
         "llm_ready": await llm.ready(), "model": llm.MODEL,
-        "alarm": monitor.alarm, "alarm_status": monitor.last_status, "baseline_kpis": monitor.baseline_kpis,
+        "alarm": monitor.alarm, "alarms": monitor.active_alarms(), "alarm_status": monitor.last_status,
+        "kpm_subscription": {"sub": monitor.subscription, "reports": monitor.reports, "last_report_t": monitor.last_report_t}, "baseline_kpis": monitor.baseline_kpis,
         "auto_noc": monitor.auto_noc, "noc_running": noc["running"],
         "agent": {"status": shared.get_status(agent.agent_type), "intent": shared.get_intent(agent.agent_type),
                   "ul_block": agent.current_ul_block, "busy": agent.lock.locked()},
@@ -218,7 +219,14 @@ async def agents_info():
         "monitor": {"iot_threshold_db": alarm_monitor.IOT_THRESHOLD_DB, "min_range_prbs": alarm_monitor.MIN_RANGE_PRBS,
                     "rtwp_rise_db": alarm_monitor.RTWP_RISE_DB, "mean_iot_alarm_db": alarm_monitor.MEAN_IOT_ALARM_DB,
                     "raise_after_s": alarm_monitor.RAISE_AFTER_S, "clear_after_s": alarm_monitor.CLEAR_AFTER_S},
+        "catalogue": alarm_monitor.catalogue.CAT,
     }
+
+
+@app.get("/api/catalogue")
+async def catalogue_view():
+    """The counter / alarm catalogue used for classification (monitor) and correlation (NOC tools)."""
+    return alarm_monitor.catalogue.CAT
 
 
 @app.post("/api/reset")

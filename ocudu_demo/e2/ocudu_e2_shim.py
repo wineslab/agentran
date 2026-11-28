@@ -20,6 +20,9 @@ REST API (default http://127.0.0.1:8180):
   GET  /control/blocklist           current UL/DL blocklist read back from the gNB
   POST /control/prb_blocklist       {"direction": "ul", "ranges": [[60, 80]], "source": "...", "reason": "..."}
   GET  /control/log                 control actions issued through the shim
+  WS   /kpm/subscribe               push subscription, like an E2SM-KPM REPORT subscription: send
+                                    {"report_period_s": 1, "window_s": 8, "threshold_db": 12}, then receive a
+                                    "kpm_report" (snapshot + current UL/DL blocklist) every period
 """
 
 import argparse
@@ -35,7 +38,7 @@ from typing import Any
 
 import uvicorn
 import websockets
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 HIST_SECONDS = 900
@@ -56,6 +59,9 @@ class State:
         self.baseline = None
         self.baseline_meta = {}
         self.baseline_file = None
+        # Last blocklist known from the gNB (refreshed on every set and every few seconds), pushed in KPM reports.
+        self.blocklist = {"ul": [], "dl": []}
+        self.subscribers = 0
 
     def _trim(self, dq):
         cutoff = time.time() - HIST_SECONDS
@@ -249,6 +255,11 @@ class State:
                 "ul_bler_pct": round(100 * nok / (ok + nok), 1) if ok + nok else None,
                 "dl_brate_mbps": round((ue.get("dl_brate") or 0) / 1e6, 3),
                 "dl_cqi": ue.get("cqi"),
+                "dl_bler_pct": (round(100 * (ue.get("dl_nof_nok") or 0) / ((ue.get("dl_nof_ok") or 0) + (ue.get("dl_nof_nok") or 0)), 1)
+                                if (ue.get("dl_nof_ok") or 0) + (ue.get("dl_nof_nok") or 0) else None),
+                "ul_bsr_bytes": ue.get("bsr"),
+                "phr": ue.get("last_phr"),
+                "ta_ns": ue.get("ta_ns"),
             })
         prb = []
         for t, r in self.prb:
@@ -299,6 +310,17 @@ async def metrics_task():
             await asyncio.sleep(2)
 
 
+async def blocklist_refresh_task():
+    """Keep the cached blocklist in sync with the gNB (it can also be changed outside the shim)."""
+    while True:
+        try:
+            res = (await ws_command({"cmd": "prb_blocklist_get", "cell_index": 0})).get("result") or {}
+            state.blocklist = {"ul": res.get("ul", []), "dl": res.get("dl", [])}
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(5)
+
+
 class UdpProto(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         try:
@@ -327,7 +349,7 @@ class BlocklistReq(BaseModel):
 
 
 @app.get("/health")
-def health():
+async def health():
     now = time.time()
     return {
         "gnb_ws": state.gnb_ws,
@@ -336,11 +358,11 @@ def health():
         "seconds_since_prb_report": round(now - state.last_prb_ts, 1) if state.last_prb_ts else None,
         "kpm_records": len(state.kpm),
         "prb_reports": len(state.prb),
+        "kpm_subscribers": state.subscribers,
     }
 
 
-@app.get("/kpm/snapshot")
-def snapshot(window: float = 10.0, threshold_db: float = 6.0):
+def make_snapshot(window: float, threshold_db: float) -> dict:
     return {
         "ts": time.time(),
         "window_s": window,
@@ -350,13 +372,50 @@ def snapshot(window: float = 10.0, threshold_db: float = 6.0):
     }
 
 
+@app.get("/kpm/snapshot")
+async def snapshot(window: float = 10.0, threshold_db: float = 6.0):
+    return make_snapshot(window, threshold_db)
+
+
+@app.websocket("/kpm/subscribe")
+async def kpm_subscribe(ws: WebSocket):
+    """Push subscription (E2SM-KPM REPORT style): the subscriber sets the report period and aggregation
+    window once, then the shim sends a report every period until the subscriber disconnects."""
+    await ws.accept()
+    try:
+        req = await asyncio.wait_for(ws.receive_json(), 10)
+    except Exception:  # noqa: BLE001
+        await ws.close(code=1002)
+        return
+    period = max(0.2, float(req.get("report_period_s", 1.0)))
+    window = float(req.get("window_s", 8.0))
+    thr = float(req.get("threshold_db", 6.0))
+    state.subscribers += 1
+    sub_id = f"sub-{int(time.time() * 1000) % 1000000}"
+    print(f"[e2-shim] KPM subscription {sub_id}: period {period} s, window {window} s, threshold {thr} dB", flush=True)
+    await ws.send_json({"type": "subscription_ok", "id": sub_id, "report_period_s": period, "window_s": window,
+                        "threshold_db": thr})
+    seq = 0
+    try:
+        while True:
+            seq += 1
+            await ws.send_json({"type": "kpm_report", "id": sub_id, "seq": seq, "report_period_s": period,
+                                **make_snapshot(window, thr), "blocklist": state.blocklist})
+            await asyncio.sleep(period)
+    except (WebSocketDisconnect, RuntimeError, OSError):
+        pass
+    finally:
+        state.subscribers -= 1
+        print(f"[e2-shim] KPM subscription {sub_id} ended after {seq} reports", flush=True)
+
+
 @app.get("/kpm/history")
-def history(seconds: float = 180.0):
+async def history(seconds: float = 180.0):
     return state.history(seconds)
 
 
 @app.post("/baseline/capture")
-def baseline_capture(window: float = 15.0):
+async def baseline_capture(window: float = 15.0):
     try:
         return state.capture_baseline(window)
     except ValueError as e:
@@ -369,19 +428,19 @@ def baseline_get():
 
 
 @app.get("/kpm/raw")
-def raw():
+async def raw():
     return state.raw_last
 
 
 @app.get("/prb_ni/latest")
-def prb_latest():
+async def prb_latest():
     if not state.prb:
         raise HTTPException(404, "no PRB report yet")
     return state.prb[-1][1]
 
 
 @app.get("/prb_ni/history")
-def prb_history(seconds: float = 60.0):
+async def prb_history(seconds: float = 60.0):
     cutoff = time.time() - seconds
     return [{"t": t, **r} for t, r in state.prb if t >= cutoff]
 
@@ -389,7 +448,10 @@ def prb_history(seconds: float = 60.0):
 @app.get("/control/blocklist")
 async def get_blocklist(cell_index: int = 0):
     try:
-        return (await ws_command({"cmd": "prb_blocklist_get", "cell_index": cell_index})).get("result")
+        res = (await ws_command({"cmd": "prb_blocklist_get", "cell_index": cell_index})).get("result")
+        if cell_index == 0 and isinstance(res, dict):
+            state.blocklist = {"ul": res.get("ul", []), "dl": res.get("dl", [])}
+        return res
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"gNB remote control unreachable: {e}") from e
 
@@ -409,6 +471,8 @@ async def set_blocklist(req: BlocklistReq):
           f"{'ok' if 'result' in resp else resp.get('error')}", flush=True)
     if "error" in resp:
         raise HTTPException(400, resp["error"])
+    if req.cell_index == 0:
+        state.blocklist[req.direction] = resp["result"].get("ranges", req.ranges)
     return resp["result"]
 
 
@@ -420,6 +484,7 @@ def control_log():
 async def startup():
     loop = asyncio.get_running_loop()
     asyncio.create_task(metrics_task())
+    asyncio.create_task(blocklist_refresh_task())
     host, port = app.state.udp.rsplit(":", 1)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
