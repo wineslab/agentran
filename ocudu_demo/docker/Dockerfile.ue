@@ -1,0 +1,7 @@
+# Runtime image for srsUE (srsRAN_4G, built on the host and bind-mounted read-only) + iperf3 traffic.
+FROM ubuntu:22.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      libboost-program-options1.74.0 libfftw3-single3 libmbedcrypto7 libzmq5 libsctp1 libconfig++9v5 \
+      iproute2 iperf3 iputils-ping procps && rm -rf /var/lib/apt/lists/*
+COPY ue_entrypoint.sh /ue_entrypoint.sh
+RUN chmod +x /ue_entrypoint.sh

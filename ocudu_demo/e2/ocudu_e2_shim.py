@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""E2-like shim between oCUDU and the AgentRAN / NOC agents.
+
+Plays the role that InfluxDB + dl_metrics_forwarder.py + UL_control_termination.py play for the OAI fork:
+
+  telemetry (gNB -> agents)
+    * oCUDU JSON metrics (remote-control websocket, `metrics_subscribe`): per-UE scheduler KPMs
+      (UL SINR, MCS, BLER, bitrate, BSR, ...) and cell metrics.
+    * prb_interference_tap PHY plugin (UDP JSON): per-PRB UL noise+interference (N+I) power, the per-PRB
+      equivalent of the RTWP / "UL interference power per PRB" counters.
+  control (agents -> gNB)
+    * POST /control/prb_blocklist  -> `prb_blocklist_set` remote command (UE scheduler PRB blanking).
+
+REST API (default http://127.0.0.1:8180):
+  GET  /health
+  GET  /kpm/snapshot?window=10      aggregated cell + per-UE KPIs and PRB interference summary
+  GET  /kpm/history?seconds=180     time series for dashboards
+  GET  /prb_ni/latest               latest per-PRB report
+  GET  /prb_ni/history?seconds=60   per-PRB reports (waterfall)
+  GET  /control/blocklist           current UL/DL blocklist read back from the gNB
+  POST /control/prb_blocklist       {"direction": "ul", "ranges": [[60, 80]], "source": "...", "reason": "..."}
+  GET  /control/log                 control actions issued through the shim
+"""
+
+import argparse
+import asyncio
+import collections
+import contextlib
+import json
+import os
+import socket
+import statistics
+import time
+from typing import Any
+
+import uvicorn
+import websockets
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+HIST_SECONDS = 900
+
+
+class State:
+    def __init__(self, gnb_ws: str, cal_dbm: float):
+        self.gnb_ws = gnb_ws
+        self.cal_dbm = cal_dbm  # added to the tap's dB values to express them in dBm
+        self.kpm = collections.deque()  # (ts, record)
+        self.prb = collections.deque()  # (ts, report)
+        self.control_log = []
+        self.ws_connected = False
+        self.last_metrics_ts = 0.0
+        self.last_prb_ts = 0.0
+        self.raw_last = {}
+        # Per-PRB reference N+I ("thermal" baseline incl. static spurs) used to express Interference over Thermal (IoT).
+        self.baseline = None
+        self.baseline_meta = {}
+        self.baseline_file = None
+
+    def _trim(self, dq):
+        cutoff = time.time() - HIST_SECONDS
+        while dq and dq[0][0] < cutoff:
+            dq.popleft()
+
+    # ------------------------------------------------------------------ ingestion
+    def on_metrics(self, msg: dict):
+        now = time.time()
+        if "cells" in msg:
+            self.raw_last["cells"] = msg
+            for cell in msg.get("cells", []):
+                ues = []
+                for entry in cell.get("ue_list", []) or []:
+                    ue = entry.get("ue_container", entry)
+                    ues.append(ue)
+                rec = {"cell": cell.get("cell_metrics", {}), "ues": ues, "gnb_ts": msg.get("timestamp")}
+                self.kpm.append((now, rec))
+            self.last_metrics_ts = now
+            self._trim(self.kpm)
+        else:
+            self.raw_last.setdefault("other", {})
+            for k in msg:
+                if k != "timestamp":
+                    self.raw_last["other"][k] = msg[k]
+
+    def on_prb(self, rep: dict):
+        now = time.time()
+        off = self.cal_dbm
+        conv = lambda arr: [None if v is None else round(v + off, 2) for v in arr]  # noqa: E731
+        rep = dict(rep)
+        for k in ("ni_db", "ni_max_db", "rssi_db"):
+            if k in rep:
+                rep[k.replace("_db", "_dbm")] = conv(rep.pop(k))
+        self.prb.append((now, rep))
+        self.last_prb_ts = now
+        self._trim(self.prb)
+
+    # ------------------------------------------------------------------ analytics
+    def capture_baseline(self, window: float = 15.0) -> dict:
+        cutoff = time.time() - window
+        reps = [r for t, r in self.prb if t >= cutoff]
+        if not reps:
+            raise ValueError("no PRB reports in the capture window")
+        n = reps[-1]["nof_prb"]
+        base = []
+        for i in range(n):
+            vals = [r["ni_dbm"][i] for r in reps if r["ni_dbm"][i] is not None]
+            base.append(round(statistics.median(vals), 2) if vals else None)
+        self.baseline = base
+        self.baseline_meta = {"captured_at": time.time(), "window_s": window, "reports": len(reps)}
+        if self.baseline_file:
+            with open(self.baseline_file, "w") as f:
+                json.dump({"baseline_dbm": base, **self.baseline_meta}, f)
+        return {"baseline_dbm": base, **self.baseline_meta}
+
+    def load_baseline(self, path):
+        self.baseline_file = path
+        try:
+            with open(path) as f:
+                d = json.load(f)
+            self.baseline = d["baseline_dbm"]
+            self.baseline_meta = {k: v for k, v in d.items() if k != "baseline_dbm"}
+            print(f"[e2-shim] loaded PRB baseline from {path}", flush=True)
+        except (OSError, ValueError, KeyError):
+            pass
+
+    def prb_summary(self, window: float, threshold_db: float = 6.0) -> dict | None:
+        cutoff = time.time() - window
+        reps = [r for t, r in self.prb if t >= cutoff]
+        if not reps:
+            return None
+        n = reps[-1]["nof_prb"]
+        # Average N+I per PRB over the window (in linear domain).
+        avg = []
+        for i in range(n):
+            vals = [r["ni_dbm"][i] for r in reps if r["ni_dbm"][i] is not None]
+            avg.append(round(10 * __import__("math").log10(sum(10 ** (v / 10) for v in vals) / len(vals)), 2)
+                       if vals else None)
+        valid = [v for v in avg if v is not None]
+        if not valid:
+            return {"nof_prb": n, "ni_dbm": avg, "samples": 0}
+        floor = statistics.median(valid)
+        # IoT per PRB: rise of N+I over the learned per-PRB baseline (falls back to the cell-wide floor).
+        base = self.baseline if self.baseline and len(self.baseline) == n else [floor] * n
+        iot = [None if v is None or b is None else round(v - b, 1) for v, b in zip(avg, base)]
+        elevated = [i for i, v in enumerate(iot) if v is not None and v > threshold_db]
+        ranges = []
+        for i in elevated:
+            if ranges and ranges[-1][1] == i:
+                ranges[-1][1] = i + 1
+            else:
+                ranges.append([i, i + 1])
+        lin = [10 ** (v / 10) for v in valid]
+        rtwp = 10 * __import__("math").log10(sum(lin) * n / len(lin))
+        return {
+            "nof_prb": n,
+            "window_s": window,
+            "reports": len(reps),
+            "noise_floor_dbm_per_prb": round(floor, 2),
+            "rtwp_dbm": round(rtwp, 2),  # total wideband N+I (sum over PRBs)
+            "max_ni_dbm": round(max(valid), 2),
+            "threshold_db": threshold_db,
+            "elevated_prb_ranges": ranges,  # [start, stop)
+            "elevated_prb_count": len(elevated),
+            "elevated_ranges_detail": [
+                {"prbs": f"{a}-{b - 1}", "start": a, "stop": b,
+                 "mean_ni_dbm": round(statistics.mean(avg[a:b]), 1),
+                 "mean_iot_db": round(statistics.mean(iot[a:b]), 1),
+                 "max_iot_db": round(max(iot[a:b]), 1)} for a, b in ranges
+            ],
+            "baseline": "per-PRB learned" if self.baseline else "cell-wide median",
+            "mean_iot_db": round(statistics.mean(v for v in iot if v is not None), 2),
+            "ni_dbm": avg,
+            "iot_db": iot,
+            "avg_occupied_prbs": round(statistics.mean(r.get("avg_occupied_prbs", 0) for r in reps), 1),
+        }
+
+    def ue_summary(self, window: float) -> dict:
+        cutoff = time.time() - window
+        recs = [r for t, r in self.kpm if t >= cutoff]
+        per_ue: dict[Any, list] = collections.defaultdict(list)
+        for r in recs:
+            for ue in r["ues"]:
+                per_ue[ue.get("rnti", ue.get("ue", "?"))].append(ue)
+        out = {}
+        for rnti, rows in per_ue.items():
+            def avg(key, rows=rows):
+                vals = [x[key] for x in rows if isinstance(x.get(key), (int, float))]
+                return round(statistics.mean(vals), 2) if vals else None
+
+            def tot(key, rows=rows):
+                return sum(x.get(key, 0) or 0 for x in rows if isinstance(x.get(key, 0), (int, float)))
+
+            ul_ok, ul_nok = tot("ul_nof_ok"), tot("ul_nof_nok")
+            dl_ok, dl_nok = tot("dl_nof_ok"), tot("dl_nof_nok")
+            out[str(rnti)] = {
+                "pci": rows[-1].get("pci"),
+                "ul_sinr_db": avg("pusch_snr_db"),
+                "ul_mcs": avg("ul_mcs"),
+                "ul_brate_mbps": round((avg("ul_brate") or 0) / 1e6, 2),
+                "ul_bler_pct": round(100 * ul_nok / (ul_ok + ul_nok), 1) if ul_ok + ul_nok else None,
+                "ul_nof_ok": ul_ok, "ul_nof_nok": ul_nok,
+                "ul_bsr_bytes": avg("bsr"),
+                "dl_cqi": avg("cqi"),
+                "dl_mcs": avg("dl_mcs"),
+                "dl_brate_mbps": round((avg("dl_brate") or 0) / 1e6, 2),
+                "dl_bler_pct": round(100 * dl_nok / (dl_ok + dl_nok), 1) if dl_ok + dl_nok else None,
+                "ta_ns": avg("ta_ns"),
+                "phr": avg("last_phr"),
+                "samples": len(rows),
+            }
+        return out
+
+    def cell_summary(self, window: float) -> dict:
+        cutoff = time.time() - window
+        recs = [r["cell"] for t, r in self.kpm if t >= cutoff]
+        if not recs:
+            return {}
+        keep = ("pci", "average_latency", "max_latency", "nof_failed_uci_allocs", "failed_ul_pdcch",
+                "failed_dl_pdcch", "late_ul_harqs", "late_dl_harqs", "pucch_tot_rb_usage_avg",
+                "total_prach_preambles", "error_indication_count")
+        last = recs[-1]
+        return {k: last.get(k) for k in keep if k in last}
+
+    def history(self, seconds: float) -> dict:
+        cutoff = time.time() - seconds
+        kpm = []
+        for t, r in self.kpm:
+            if t < cutoff:
+                continue
+            ues = r["ues"]
+            ue = ues[0] if ues else {}
+            ok, nok = ue.get("ul_nof_ok", 0) or 0, ue.get("ul_nof_nok", 0) or 0
+            kpm.append({
+                "t": round(t, 2),
+                "nof_ues": len(ues),
+                "ul_sinr_db": ue.get("pusch_snr_db"),
+                "ul_mcs": ue.get("ul_mcs"),
+                "ul_brate_mbps": round((ue.get("ul_brate") or 0) / 1e6, 3),
+                "ul_bler_pct": round(100 * nok / (ok + nok), 1) if ok + nok else None,
+                "dl_brate_mbps": round((ue.get("dl_brate") or 0) / 1e6, 3),
+                "dl_cqi": ue.get("cqi"),
+            })
+        prb = []
+        for t, r in self.prb:
+            if t < cutoff:
+                continue
+            vals = [v for v in r["ni_dbm"] if v is not None]
+            base = state.baseline if state.baseline and len(state.baseline) == len(r["ni_dbm"]) else None
+            prb.append({"t": round(t, 2), "ni_dbm": r["ni_dbm"],
+                        "iot_db": [None if v is None or b is None else round(v - b, 1)
+                                   for v, b in zip(r["ni_dbm"], base)] if base else None,
+                        "rtwp_dbm": round(10 * __import__("math").log10(
+                            sum(10 ** (v / 10) for v in vals) * r["nof_prb"] / len(vals)), 2) if vals else None})
+        return {"kpm": kpm, "prb": prb}
+
+
+state: State
+
+
+async def ws_command(cmd: dict, timeout: float = 5.0) -> dict:
+    async with websockets.connect(state.gnb_ws, max_size=None, open_timeout=timeout) as ws:
+        await ws.send(json.dumps(cmd))
+        while True:
+            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout))
+            if msg.get("cmd") == cmd["cmd"]:
+                return msg
+
+
+async def metrics_task():
+    while True:
+        try:
+            async with websockets.connect(state.gnb_ws, max_size=None, open_timeout=5) as ws:
+                await ws.send(json.dumps({"cmd": "metrics_subscribe"}))
+                state.ws_connected = True
+                print(f"[e2-shim] subscribed to {state.gnb_ws}", flush=True)
+                async for raw in ws:
+                    try:
+                        msg = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if "cmd" in msg:
+                        continue
+                    state.on_metrics(msg)
+        except Exception as e:  # noqa: BLE001
+            if state.ws_connected:
+                print(f"[e2-shim] metrics websocket lost: {e}", flush=True)
+            state.ws_connected = False
+            await asyncio.sleep(2)
+
+
+class UdpProto(asyncio.DatagramProtocol):
+    def datagram_received(self, data, addr):
+        try:
+            rep = json.loads(data)
+        except json.JSONDecodeError:
+            return
+        if rep.get("type") == "prb_ni":
+            state.on_prb(rep)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app):
+    await startup()
+    yield
+
+
+app = FastAPI(title="oCUDU E2-like shim for AgentRAN", lifespan=lifespan)
+
+
+class BlocklistReq(BaseModel):
+    direction: str = "ul"
+    ranges: list[list[int]] = []
+    cell_index: int = 0
+    source: str = "unknown"
+    reason: str = ""
+
+
+@app.get("/health")
+def health():
+    now = time.time()
+    return {
+        "gnb_ws": state.gnb_ws,
+        "metrics_ws_connected": state.ws_connected,
+        "seconds_since_metrics": round(now - state.last_metrics_ts, 1) if state.last_metrics_ts else None,
+        "seconds_since_prb_report": round(now - state.last_prb_ts, 1) if state.last_prb_ts else None,
+        "kpm_records": len(state.kpm),
+        "prb_reports": len(state.prb),
+    }
+
+
+@app.get("/kpm/snapshot")
+def snapshot(window: float = 10.0, threshold_db: float = 6.0):
+    return {
+        "ts": time.time(),
+        "window_s": window,
+        "cell": state.cell_summary(window),
+        "ues": state.ue_summary(window),
+        "prb_interference": state.prb_summary(window, threshold_db),
+    }
+
+
+@app.get("/kpm/history")
+def history(seconds: float = 180.0):
+    return state.history(seconds)
+
+
+@app.post("/baseline/capture")
+def baseline_capture(window: float = 15.0):
+    try:
+        return state.capture_baseline(window)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@app.get("/baseline")
+def baseline_get():
+    return {"baseline_dbm": state.baseline, **state.baseline_meta}
+
+
+@app.get("/kpm/raw")
+def raw():
+    return state.raw_last
+
+
+@app.get("/prb_ni/latest")
+def prb_latest():
+    if not state.prb:
+        raise HTTPException(404, "no PRB report yet")
+    return state.prb[-1][1]
+
+
+@app.get("/prb_ni/history")
+def prb_history(seconds: float = 60.0):
+    cutoff = time.time() - seconds
+    return [{"t": t, **r} for t, r in state.prb if t >= cutoff]
+
+
+@app.get("/control/blocklist")
+async def get_blocklist(cell_index: int = 0):
+    try:
+        return (await ws_command({"cmd": "prb_blocklist_get", "cell_index": cell_index})).get("result")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"gNB remote control unreachable: {e}") from e
+
+
+@app.post("/control/prb_blocklist")
+async def set_blocklist(req: BlocklistReq):
+    cmd = {"cmd": "prb_blocklist_set", "cell_index": req.cell_index, "direction": req.direction,
+           "ranges": req.ranges}
+    try:
+        resp = await ws_command(cmd)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"gNB remote control unreachable: {e}") from e
+    entry = {"t": time.time(), "source": req.source, "reason": req.reason, "command": cmd, "response": resp}
+    state.control_log.append(entry)
+    state.control_log = state.control_log[-200:]
+    print(f"[e2-shim] {req.source}: prb_blocklist_set {req.direction} {req.ranges} -> "
+          f"{'ok' if 'result' in resp else resp.get('error')}", flush=True)
+    if "error" in resp:
+        raise HTTPException(400, resp["error"])
+    return resp["result"]
+
+
+@app.get("/control/log")
+def control_log():
+    return state.control_log
+
+
+async def startup():
+    loop = asyncio.get_running_loop()
+    asyncio.create_task(metrics_task())
+    host, port = app.state.udp.rsplit(":", 1)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    sock.bind((host, int(port)))
+    await loop.create_datagram_endpoint(UdpProto, sock=sock)
+    print(f"[e2-shim] listening for PRB reports on udp://{app.state.udp}", flush=True)
+
+
+def main():
+    global state
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--gnb-ws", default="ws://127.0.0.1:8101")
+    ap.add_argument("--udp", default="127.0.0.1:55555")
+    ap.add_argument("--cal-dbm", type=float, default=-60.0,
+                    help="offset added to the tap's dB values to express N+I in dBm per PRB")
+    ap.add_argument("--baseline-file", default=os.path.expanduser("~/agentran_demo/state/prb_baseline.json"))
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8180)
+    args = ap.parse_args()
+    state = State(args.gnb_ws, args.cal_dbm)
+    state.load_baseline(args.baseline_file)
+    app.state.udp = args.udp
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
