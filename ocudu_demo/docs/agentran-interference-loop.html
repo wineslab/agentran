@@ -366,6 +366,36 @@ shim, per PRB, over a window of reports:
   <p>These timers explain the one odd step in the run. At 15:17:07, 14 s after jammer off, AgentRAN's 6 s window still contained jammed reports for PRBs 20–33, so it trimmed the block instead of releasing it. The next check, 34 s later, released everything.</p>
 </section>
 
+
+<section>
+  <div class="prose">
+    <div class="step">STEP 8 · THE DASHBOARD</div>
+    <h2>Watching it happen live</h2>
+    <p>The demo server (<code>demo_server.py</code>, port 7870) hosts the monitor and both agents. It also serves a dashboard that shows every step on this page as it happens. The overview fits one screen. Every other page opens from the architecture view or the header buttons. Each page reads the same event bus, the one the message-flow replay above was built from.</p>
+  </div>
+  <div class="bench">
+    <div class="controls"><span class="phase" id="gTabs"></span></div>
+    <figure style="margin:0;display:grid;gap:8px">
+      <a id="gLink" href="img/gui-ov_clean.jpg" target="_blank" rel="noopener"><img id="gImg" src="img/gui-ov_clean.jpg" alt="" width="1600" height="900" style="width:100%;height:auto;border-radius:6px;border:1px solid var(--rule);display:block"></a>
+      <figcaption class="cap" id="gCap"></figcaption>
+    </figure>
+    <div class="two">
+      <div class="card"><h3>What to look at</h3><ul id="gLook" style="margin:0"></ul></div>
+      <div class="card"><h3>Which part of the mechanism</h3><div id="gWhy"></div></div>
+    </div>
+  </div>
+  <div class="prose">
+    <h3 style="margin-top:6px">Running the demo from the dashboard</h3>
+    <ol class="flow">
+      <li><b>Capture baseline</b> with the jammer off (once). The per-PRB IoT and every rule depend on it.</li>
+      <li><b>Jammer ON</b>, using the <i>narrowband</i> preset (PRB 20–35, +25 dB). On <b>Counters &amp; alarms</b> the RAN-003 rule turns green condition by condition. It goes to <i>pending</i>, then becomes an alarm after 6 s.</li>
+      <li><b>Run NOC agent</b>, or tick auto-run. On the <b>NOC agent</b> page, follow the classified alarm, the SOP it selected, and each tool answer with its deviating counters. Then watch the hand-over with its evidence.</li>
+      <li>On the <b>AgentRAN</b> page, watch the decision cycle (evidence, prompt, decision, guardrails, act, verify). The overview's PRB view then shows the UE moving off PRBs 20–35.</li>
+      <li><b>Jammer OFF.</b> AgentRAN's closed loop releases the PRBs within one or two 20 s checks, and the alarm clears.</li>
+      <li>Optional: use the <i>wideband</i> preset (PRB 0–105, +8 dB). The same counters now match RAN-004, not RAN-003. The cell shows "Noise rise", and the SOP would be <code>ran_high_rtwp_resolution</code>.</li>
+    </ol>
+  </div>
+</section>
 <section class="prose">
   <div class="step">LIMITS</div>
   <h2>What this demo does not do</h2>
@@ -415,7 +445,7 @@ const NODES = {
     io: ['← kpm_report every 1 s (ws /kpm/subscribe: period 1 s, window 8 s, threshold 12 dB)', '→ alarm_raised / _update / _cleared events', '→ starts a NOC session (auto-run on alarm)'] },
   dash: { x: 700, y: 200, name: 'Demo server + dashboard', sub: 'operator · :7870', col: 'ctl',
     file: 'agentran_ocudu/demo_server.py · static/*.js',
-    what: 'Hosts the monitor and both agents in one asyncio process, and carries every event on a bus (SSE /api/events) to the dashboard pages: overview, NOC agent, AgentRAN, message flow. The operator buttons (capture baseline, jammer on/off, run NOC, evaluate now) go through it.',
+    what: 'Hosts the monitor and both agents in one asyncio process, and carries every event on a bus (SSE /api/events) to the dashboard pages: overview, Counters & alarms (live classification and correlation), NOC agent, AgentRAN, message flow (step 8). The operator buttons (capture baseline, jammer on/off, run NOC, evaluate now) go through it.',
     io: ['→ interferer control, → shim baseline capture', '← every agent event over the bus'] },
   noc:  { x: 30,  y: 350, name: 'NOC reasoning agent', sub: 'NeMo-Skills recipe, live tools', col: 'noc',
     file: 'agentran_ocudu/noc_live.py  (recipe: ~/Nemo/NemoSkills/recipes/noc-reasoning-agent, read-only)',
@@ -683,6 +713,54 @@ function drawCat() {
 }
 initCat();
 drawCat();
+
+/* ================================================================ 8. dashboard gallery */
+const GUI = [
+  ['ov_clean', 'Overview', '#/ — the one-screen overview, clean cell (captured 22:55, 2026-11-28).',
+    ['Status pills: cell state, alarm (severity and type), NOC incident, AgentRAN mode.',
+     'Scenario steps on the left, including the narrowband and wideband jammer presets, and a story line that explains the current state.',
+     'Per-PRB IoT bars with the UE\'s PUSCH usage strip underneath, two 3-minute waterfalls on a fixed time axis, and SINR / MCS / BLER / throughput lanes with event markers.',
+     'The architecture view, with the Counter catalogue between the monitor, the shim and the NOC agent. Messages fly along the edges as events arrive. Click a component to open its page.'],
+    'Steps 1–3 and 6 of this page: the radio, the counter, and where the UE is scheduled. The story line names the alarm type and its SOP when one is active.'],
+  ['catalogue', 'Counters & alarms', '#/catalogue — during the wideband test: RAN-004 active, RAN-003 not matching (22:39, 2026-11-28).',
+    ['Left: the features of the latest pushed KPM report. Below them, every alarm type\'s detection rule, each condition with its live value and ✓ or ✗. RAN-004 is active, while RAN-003 fails on max_interfered_range_prbs = 0.',
+     'Middle: the correlation for the selected type. These are the counters the NOC tools would return, grouped by role, each compared with its value before the onset. Carrier IoT and noise floor deviate. RTWP does not: it is dominated by srsUE spurs.',
+     'Right: all 23 catalogue counters with their source and their role for the selected type, plus a symptom search.'],
+    'Step 5: classification (counters → alarm type) on the left, correlation (alarm type → counters) in the middle.'],
+  ['noc', 'NOC agent', '#/noc — a narrowband incident just opened (22:42, 2026-11-28).',
+    ['The incident row built from the alarm, with fault_category set by the alarm type, and the exact system and user prompts.',
+     'The alarm step: classified as RAN-003, with the four rule conditions that matched and the probable causes.',
+     'query_rf_status is answered by the counter catalogue. The answer is grouped by role, and deviating counters are highlighted.',
+     'The session\'s sequence diagram, with the Catalogue lane between the NOC agent and the E2 shim.'],
+    'Steps 4–6: the NOC agent works a classified alarm, and the counters it reads are chosen by the catalogue, not by the LLM.'],
+  ['noc_handover', 'NOC hand-over', '#/noc — the apply_configuration step of the same incident.',
+    ['The tool answer from AgentRAN: the PRB blocklist it applied, and a plain statement that other requested settings were not applied.',
+     'The evidence handed over with the intent: interfered ranges, temporal pattern, the UE\'s share on interfered PRBs, and the correlation verdict.',
+     'AgentRAN\'s decision and its one-sentence reasoning, linked to its page.'],
+    'Step 4: the NOC agent decides <i>what</i>, AgentRAN decides <i>how</i>. The hand-over carries evidence, not parameters.'],
+  ['agentran', 'AgentRAN', '#/agentran — decision cycles after the incident (22:44, 2026-11-28).',
+    ['Intent, how it runs (on demand or closed loop), the code guardrails, and the MCP tools.',
+     'Each cycle: sense (MCP reads), the NOC evidence, decide (prompt and LLM reasoning), guardrails, act (MCP → shim → prb_blocklist_set), and verify (KPIs before and after).',
+     'Side panel: the scheduler\'s current PRB map and the agent\'s own message flow.'],
+    'Steps 2 and 4: the blocklist, the guardrails and the closed loop that releases PRBs.'],
+  ['flow', 'Message flow', '#/flow — the second half of the incident and the release (22:42:57–22:44:20, 2026-11-28); here the first closed-loop check after jammer off released the PRBs directly.',
+    ['Every component as a lane: Operator, Interferer, gNB, E2 shim, Catalogue, Monitor, NOC agent, LLM, AgentRAN, MCP.',
+     'NOC tool calls go NOC → Catalogue → E2 shim ("correlate"). The hand-over is labelled "intent + evidence".',
+     'The release path at the bottom: the periodic decision, set_ul_prb_blocklist, POST /control/prb_blocklist, then prb_blocklist_set [].',
+     'Click any message for its payload. Routine closed-loop reads are hidden unless you tick the box.'],
+    'Step 6, live: the same sequence as the replay above, for whatever run is happening now.'],
+];
+let gSel = 0;
+function drawGui() {
+  const [k, label, cap, look, why] = GUI[gSel];
+  $('gTabs').innerHTML = GUI.map((g, i) => `<button type="button" data-g="${i}" aria-current="${i === gSel}">${esc(g[1])}</button>`).join('');
+  document.querySelectorAll('#gTabs button').forEach(b => b.addEventListener('click', () => { gSel = +b.dataset.g; drawGui(); }));
+  $('gImg').src = `img/gui-${k}.jpg`; $('gImg').alt = `Dashboard screenshot: ${label}`; $('gLink').href = `img/gui-${k}.jpg`;
+  $('gCap').textContent = cap + ' Real screenshots of the running demo at 1920×1080; click to open full size.';
+  $('gLook').innerHTML = look.map(x => `<li>${esc(x)}</li>`).join('');
+  $('gWhy').innerHTML = why;
+}
+drawGui();
 
 /* ================================================================ 5. sequence replay of the verified run */
 const LANES = [['op', 'Operator', 'ctl'], ['itf', 'Interferer', 'alarm'], ['gnb', 'gNB', 'radio'], ['shim', 'E2 shim', 'meas'], ['mon', 'Monitor', 'alarm'],
