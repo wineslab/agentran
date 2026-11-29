@@ -43,6 +43,7 @@ An end-to-end agentic network demo on one machine. It needs no SDR and no model 
 | `scripts/llm.sh` | Start/stop Nemotron in vLLM (`up/down/status/logs/wait`), launched as in the MWC27 orchestrator (container `edge_llm`); ready in about 75 s |
 | `scripts/scenario_ul_interference.py` | Scripted, unattended run of the scenario |
 | `docs/agentran-interference-loop.html` | Interactive explainer: components, the per-PRB interference counter, the PRB blocklist and a message-by-message replay of a verified run (open in a browser) |
+| `docs/agentran-demo-code-map.html` | Code map for maintainers: what is new or reused (oCUDU, AgentRAN, NOC recipe), processes, main functions with line numbers, call paths, decision logic, data contracts and how to extend each part |
 
 ### oCUDU changes (fresh clone only)
 
