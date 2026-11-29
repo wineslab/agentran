@@ -1,0 +1,307 @@
+# Counter and alarm catalogue for the oCUDU demo cell.
+#
+# One source of truth, read in two directions:
+#   * counters -> alarm type   (classification, used by the alarm monitor on every pushed KPM report)
+#   * alarm type -> counters   (correlation, used by the NOC agent's tools and any agent via mcp_telemetry.py)
+#
+# counters.<id>.path: where the value sits in a shim KPM snapshot (GET /kpm/snapshot) ("ue." = first UE,
+#   "prb." = prb_interference, "cell." = cell). history: key in /kpm/history kpm rows, used for "before onset".
+# counters.<id>.normal: when the value counts as normal (a deviation otherwise). Relative rules ("drop_db",
+#   "rise_db", "drop", "rise", "above") compare with the value before the onset.
+# alarm_types.<id>.detect: rule over the features computed in catalogue.features() (all / any / leaf).
+# alarm_types.<id>.counters: what to check for this alarm and why (role: confirm, localise, impact, rule_out,
+#   mitigation). The NOC tools return them grouped by role.
+
+version: 1
+nof_prb: 106
+
+counters:
+  # ---------------------------------------------------------------- per-PRB / carrier interference (PHY tap)
+  prb_iot_profile:
+    name: UL interference over thermal per PRB
+    unit: dB
+    scope: prb
+    source: prb_interference_tap (PHY tap) -> E2 shim, IoT = N+I rise over the learned per-PRB clean baseline
+    path: prb.iot_db
+    description: Per-PRB rise of noise plus interference over the clean baseline. Inside the UE's PUSCH it is measured on the empty DM-RS REs.
+    normal: {max_below: 12}
+  interfered_prb_ranges:
+    name: PRB ranges with IoT above threshold
+    unit: "[start, stop)"
+    scope: prb
+    source: E2 shim (derived from prb_iot_profile, threshold 12 dB)
+    path: prb.elevated_ranges_detail
+    description: Contiguous PRB ranges whose mean IoT exceeds the threshold, with mean and max IoT per range.
+    normal: {empty: true}
+  carrier_iot:
+    name: Carrier-average IoT
+    unit: dB
+    scope: cell
+    source: E2 shim (mean of max(0, IoT) over all PRBs)
+    path: prb.mean_iot_db
+    description: Average rise of N+I over the carrier; the RTWP-style carrier-level view of the same counter.
+    normal: {below: 2}
+  rtwp:
+    name: Received total wideband power (N+I, all PRBs)
+    unit: dBm
+    scope: cell
+    source: E2 shim (sum of per-PRB N+I, fixed calibration offset)
+    path: prb.rtwp_dbm
+    description: Total UL noise plus interference power over the carrier.
+    normal: {rise_db_below: 3}
+  noise_floor:
+    name: Median N+I per PRB
+    unit: dBm/PRB
+    scope: cell
+    source: E2 shim
+    path: prb.noise_floor_dbm_per_prb
+    description: Median over PRBs; rises with wideband interference, not with narrowband interference.
+    normal: {rise_db_below: 3}
+  interference_temporal:
+    name: Temporal pattern of the interfered PRBs
+    unit: text
+    scope: prb
+    source: E2 shim history (500 ms tap reports)
+    computed: temporal
+    description: Onset, constant vs intermittent, mean and spread of the IoT on the interfered PRBs.
+  # ---------------------------------------------------------------- scheduler / allocation
+  pusch_prb_usage:
+    name: PUSCH PRB usage map
+    unit: fraction of UL slots
+    scope: prb
+    source: prb_interference_tap (PUSCH PDUs per slot)
+    path: prb.pusch_use
+    description: How often each PRB carries the UE's PUSCH; shows where the scheduler puts the UE.
+  ul_prbs_used:
+    name: UL PRBs carrying PUSCH per slot
+    unit: PRBs
+    scope: cell
+    source: prb_interference_tap
+    path: prb.ul_prbs_used_avg
+    related_3gpp: RRU.PrbUsedUl (TS 28.552, closest equivalent)
+    description: Average number of PRBs carrying PUSCH per UL slot.
+  ue_on_interfered_prbs:
+    name: Share of the UE's PUSCH on interfered PRBs
+    unit: "%"
+    scope: ue
+    source: E2 shim (pusch_prb_usage x interfered_prb_ranges)
+    path: prb.ue_on_interfered_pct
+    description: Fraction of the UE's PUSCH PRBs that sit on PRBs with IoT above threshold. This is what drags its SINR and MCS down.
+    normal: {below: 1}
+  ul_prb_blocklist:
+    name: UL PRB blocklist (scheduler)
+    unit: "[start, stop)"
+    scope: cell
+    source: gNB remote command prb_blocklist_get (cached by the shim)
+    path: blocklist.ul
+    description: PRB ranges excluded from PUSCH scheduling by AgentRAN.
+  ul_blocked_prbs:
+    name: Blocked UL PRBs
+    unit: PRBs
+    scope: cell
+    source: derived from ul_prb_blocklist
+    computed: blocked_prbs
+    description: Number of UL PRBs currently excluded from scheduling.
+    normal: {below: 27}
+  # ---------------------------------------------------------------- UE KPIs (oCUDU scheduler metrics)
+  ul_sinr:
+    name: UL PUSCH SINR
+    unit: dB
+    scope: ue
+    source: oCUDU metrics (pusch_snr_db)
+    path: ue.ul_sinr_db
+    history: ul_sinr_db
+    description: Post-equalisation PUSCH SINR averaged over the window.
+    normal: {drop_db_below: 5}
+  ul_mcs:
+    name: UL MCS
+    unit: index
+    scope: ue
+    source: oCUDU metrics
+    path: ue.ul_mcs
+    history: ul_mcs
+    description: Average UL MCS chosen by link adaptation.
+    normal: {drop_below: 5}
+  ul_bler:
+    name: UL BLER
+    unit: "%"
+    scope: ue
+    source: oCUDU metrics (ul_nof_nok / (ok + nok))
+    path: ue.ul_bler_pct
+    history: ul_bler_pct
+    description: Share of UL transport blocks that failed CRC.
+    normal: {below: 10}
+  ul_throughput:
+    name: UL UE throughput
+    unit: Mbps
+    scope: ue
+    source: oCUDU metrics (ul_brate)
+    path: ue.ul_brate_mbps
+    history: ul_brate_mbps
+    related_3gpp: DRB.UEThpUl (TS 28.552, closest equivalent)
+    description: UL bit rate at the gNB (air time; about 2x wall clock over ZMQ).
+    normal: {drop_pct_below: 30}
+  ul_buffer:
+    name: UL buffer status (BSR)
+    unit: bytes
+    scope: ue
+    source: oCUDU metrics (bsr)
+    path: ue.ul_bsr_bytes
+    history: ul_bsr_bytes
+    description: Data waiting in the UE; grows when the UL cannot carry the offered load.
+  ue_power_headroom:
+    name: UE power headroom
+    unit: dB (PHR index)
+    scope: ue
+    source: oCUDU metrics (last_phr)
+    path: ue.phr
+    history: phr
+    description: Remaining UE transmit power; low headroom points to coverage or power limitation instead of interference.
+  timing_advance:
+    name: Timing advance
+    unit: ns
+    scope: ue
+    source: oCUDU metrics (ta_ns)
+    path: ue.ta_ns
+    history: ta_ns
+    description: UE distance proxy; a jump points to UE movement or coverage change.
+  dl_cqi:
+    name: DL CQI
+    unit: index
+    scope: ue
+    source: oCUDU metrics
+    path: ue.dl_cqi
+    history: dl_cqi
+    description: DL channel quality reported by the UE. If DL is clean while UL is bad, the problem is UL-only.
+    normal: {drop_below: 3}
+  dl_bler:
+    name: DL BLER
+    unit: "%"
+    scope: ue
+    source: oCUDU metrics
+    path: ue.dl_bler_pct
+    history: dl_bler_pct
+    description: Share of DL transport blocks NACKed by the UE.
+    normal: {below: 10}
+  # ---------------------------------------------------------------- cell / scheduler health
+  late_ul_harqs:
+    name: Late UL HARQs
+    unit: count
+    scope: cell
+    source: oCUDU cell metrics
+    path: cell.late_ul_harqs
+    description: UL HARQ processes handled too late; points to gNB processing problems, not radio.
+    normal: {below: 1}
+  failed_uci_allocs:
+    name: Failed UCI allocations
+    unit: count
+    scope: cell
+    source: oCUDU cell metrics
+    path: cell.nof_failed_uci_allocs
+    description: PUCCH/UCI resources the scheduler could not allocate.
+    normal: {below: 1}
+  sched_latency:
+    name: Scheduler latency (average)
+    unit: us
+    scope: cell
+    source: oCUDU cell metrics
+    path: cell.average_latency
+    description: Time the MAC scheduler takes per slot.
+    normal: {below: 500}
+
+alarm_types:
+  RAN-003:
+    keywords: [narrowband, interference, interferer, jammer, prb, prbs, iot, rtwp, uplink, sinr, bler]
+    name: High RTWP / UL interference (narrowband)
+    problem_code: RAN-003
+    sop: ran_interference_mitigation
+    probable_causes:
+      - External narrowband interferer on part of the UL carrier
+      - Intermodulation or PIM product falling on a PRB range
+    raise_after_s: 6
+    clear_after_s: 20
+    detect:
+      all:
+        - {feature: max_interfered_range_prbs, op: ">=", value: 3}
+        - any:
+            - {feature: carrier_iot_db, op: ">", value: 2}
+            - {feature: rtwp_rise_db, op: ">", value: 3}
+            - {feature: service_impact, op: "==", value: true}
+    severity:
+      MAJOR: {feature: service_impact, op: "==", value: true}
+      default: MINOR
+    counters:
+      confirm: [interfered_prb_ranges, carrier_iot, rtwp]
+      localise: [prb_iot_profile, interference_temporal, pusch_prb_usage, ue_on_interfered_prbs, ul_prbs_used]
+      impact: [ul_sinr, ul_mcs, ul_bler, ul_throughput, ul_buffer]
+      rule_out: [noise_floor, dl_cqi, dl_bler, ue_power_headroom, timing_advance, late_ul_harqs, failed_uci_allocs]
+      mitigation: [ul_prb_blocklist, ul_blocked_prbs]
+  RAN-004:
+    keywords: [wideband, rtwp, noise, floor, rise, interference, uplink, lna, tma]
+    name: High RTWP (wideband UL noise rise)
+    problem_code: RAN-004
+    sop: ran_high_rtwp_resolution
+    probable_causes:
+      - Wideband external interference or raised noise floor
+      - RX path fault (LNA / TMA gain, feeder) raising the noise figure
+    raise_after_s: 6
+    clear_after_s: 20
+    detect:
+      all:
+        - {feature: elevated_3db_fraction, op: ">=", value: 0.6}
+        - {feature: carrier_iot_db, op: ">", value: 3}
+        - {feature: max_interfered_range_prbs, op: "<", value: 3}
+    severity:
+      MAJOR: {feature: service_impact, op: "==", value: true}
+      default: MINOR
+    counters:
+      confirm: [rtwp, carrier_iot, noise_floor]
+      localise: [prb_iot_profile, interference_temporal]
+      impact: [ul_sinr, ul_mcs, ul_bler, ul_throughput, ul_buffer]
+      rule_out: [interfered_prb_ranges, dl_cqi, dl_bler, ue_power_headroom, late_ul_harqs]
+      mitigation: [ul_prb_blocklist]
+  SVC-005:
+    keywords: [uplink, bler, sinr, coverage, power, device, quality, slow]
+    name: UL quality degradation without interference
+    problem_code: SVC-005
+    sop: ran_device_issue_resolution
+    probable_causes:
+      - UE power or coverage limited (low headroom, far from the cell)
+      - UE device or RF front-end problem
+    raise_after_s: 10
+    clear_after_s: 20
+    detect:
+      all:
+        - {feature: service_impact, op: "==", value: true}
+        - {feature: carrier_iot_db, op: "<", value: 1}
+        - {feature: max_interfered_range_prbs, op: "<", value: 3}
+    severity:
+      default: MINOR
+    counters:
+      confirm: [ul_bler, ul_sinr, ul_mcs]
+      localise: [ue_power_headroom, timing_advance]
+      impact: [ul_throughput, ul_buffer]
+      rule_out: [carrier_iot, interfered_prb_ranges, dl_cqi, dl_bler, late_ul_harqs]
+      mitigation: []
+  RAN-018:
+    keywords: [blocked, blocklist, prb, availability, capacity]
+    name: Low UL PRB availability
+    problem_code: RAN-018
+    sop: ran_prb_availability_resolution
+    needs_baseline: false
+    probable_causes:
+      - PRBs left blocked after the interference that justified them is gone
+      - Blocklist too wide for the current traffic
+    raise_after_s: 300
+    clear_after_s: 20
+    detect:
+      all:
+        - {feature: ul_blocked_prbs, op: ">=", value: 27}
+    severity:
+      default: MINOR
+    counters:
+      confirm: [ul_prb_blocklist, ul_blocked_prbs]
+      localise: [prb_iot_profile, interfered_prb_ranges]
+      impact: [ul_throughput, ul_buffer, ul_prbs_used]
+      rule_out: [carrier_iot]
+      mitigation: [ul_prb_blocklist]

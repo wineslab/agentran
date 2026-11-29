@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentic RAN Interference</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<!-- ============================================================ OVERVIEW -->
+<section class="page" id="p-ov">
+  <header class="top">
+    <div>
+      <div class="title">Agentic RAN · uplink interference self-healing</div>
+      <div class="subtitle">oCUDU 5G SA gNB · NeMo-Skills NOC reasoning agent · AgentRAN PRB agent · Nemotron-3-Nano on local vLLM</div>
+    </div>
+    <div class="pills">
+      <div class="pill" id="pl-cell"><div class="k">Cell uplink</div><div class="v">—</div></div>
+      <div class="pill" id="pl-alarm"><div class="k">Alarm</div><div class="v">—</div></div>
+      <div class="pill" id="pl-noc"><div class="k">NOC incident</div><div class="v">—</div></div>
+      <div class="pill" id="pl-ar"><div class="k">AgentRAN</div><div class="v">—</div></div>
+    </div>
+    <div class="clock"><i class="dot"></i><span></span></div>
+  </header>
+
+  <div class="ov">
+    <!-- scenario / controls -->
+    <div class="panel scen">
+      <h2>Scenario</h2>
+      <div class="step" id="st-1"><div class="sh"><b>1</b>Clean baseline</div>
+        <div class="sd" id="sd-1">Learn every PRB's noise floor with the interferer off.</div>
+        <div class="row"><button id="b-base">Capture baseline</button></div></div>
+      <div class="step" id="st-2"><div class="sh"><b>2</b>Inject interference</div>
+        <div class="sd">Jammer on UL PRBs (channel emulator). <a href="#" id="pre-nb">narrowband</a> · <a href="#" id="pre-wb">wideband</a> preset</div>
+        <div class="row">PRB <input id="i-start" type="number" value="20" min="0" max="105"> to <input id="i-stop" type="number" value="35" min="0" max="105"></div>
+        <div class="row" style="margin-top:4px">INR <input id="i-inr" type="number" value="25" min="0" max="40"> dB
+          <button id="b-jam" class="danger">Jammer ON</button></div></div>
+      <div class="step" id="st-3"><div class="sh"><b>3</b>Detect &amp; diagnose</div>
+        <div class="sd">Monitor classifies the counters into an alarm type (<a href="#/catalogue">catalogue</a>) → NOC agent works it with that type's SOP.</div>
+        <label class="chk"><input type="checkbox" id="c-auto"> auto-run NOC agent on alarm</label>
+        <div class="row" style="margin-top:4px"><button id="b-noc" class="primary">Run NOC agent</button><button id="b-nocstop">Stop</button></div></div>
+      <div class="step" id="st-4"><div class="sh"><b>4</b>Mitigate &amp; supervise</div>
+        <div class="sd">AgentRAN blocks the interfered PRBs in the scheduler, verifies, releases them later.</div>
+        <div class="row"><button id="b-loop">Closed loop: off</button><button id="b-eval">Evaluate now</button><button id="b-clear">Clear blocks</button></div></div>
+      <div class="row" style="margin-top:6px"><button id="b-reset">Reset demo</button><a href="#/catalogue" class="note" style="margin-left:auto">counters &amp; alarms ›</a><a href="#/flow" class="note" style="margin-left:8px">message flow ›</a></div>
+      <div class="story" id="story">Loading…</div>
+    </div>
+
+    <!-- center: PRB view + KPI trends -->
+    <div class="center">
+      <div class="panel flexcol">
+        <div class="phead"><h2>Uplink PRBs</h2><span class="note">106 PRBs · 20 MHz · band n3</span>
+          <span class="legend push"><span><i style="background:#fb7185"></i>IoT &gt; 12 dB</span><span><i style="background:#22c3d6"></i>IoT</span>
+          <span><i style="background:#4ade80"></i>UE PUSCH usage</span><span><i style="background:rgba(192,132,252,.35)"></i>blocked by AgentRAN</span></span></div>
+        <div class="chartbox"><canvas id="c-prb"></canvas></div>
+      </div>
+      <div class="panel flexcol">
+        <div class="phead"><h2>Last 3 minutes per PRB</h2><span class="note">time runs down · newest at the bottom</span></div>
+        <div class="wfrow">
+          <div><div class="lbl">Interference over thermal (dB)</div><div class="chartbox"><canvas id="c-wf-iot"></canvas></div></div>
+          <div><div class="lbl">Where the UE is scheduled (PUSCH usage)</div><div class="chartbox"><canvas id="c-wf-use"></canvas></div></div>
+        </div>
+      </div>
+      <div class="panel flexcol">
+        <div class="phead"><h2>UE uplink over time</h2><span class="note">last 3 min</span>
+          <span class="legend push"><span><i style="background:#22c3d6"></i>SINR dB</span><span><i style="background:#fbbf24"></i>MCS</span>
+          <span><i style="background:#fb7185"></i>BLER %</span><span><i style="background:#4ade80"></i>UL Mbps</span></span></div>
+        <div class="chartbox"><canvas id="c-kpi"></canvas></div>
+      </div>
+    </div>
+
+    <!-- right: architecture + activity -->
+    <div class="right">
+      <div class="panel arch">
+        <div class="phead"><h2>Architecture</h2><span class="note">click an agent for prompts, steps and messages</span></div>
+        <svg id="arch" viewBox="0 0 600 496" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
+      <div class="panel flexcol">
+        <div class="phead"><h2>What is happening</h2><span class="note">latest first · click for details</span></div>
+        <div class="acts" id="acts"></div>
+      </div>
+    </div>
+
+    <!-- KPI cards -->
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+
+<!-- ============================================================ NOC AGENT -->
+<section class="page" id="p-noc">
+  <header class="top">
+    <a class="back" href="#/">←</a>
+    <div><div class="title">NOC reasoning agent</div>
+      <div class="subtitle" id="noc-sub">NeMo-Skills noc-reasoning-agent recipe: prompt, 17 tools and SOP reused as-is · tools answered from the live network</div></div>
+    <div class="pills"><div class="pill" id="noc-pl"><div class="k">Session</div><div class="v">—</div></div></div>
+    <a href="#/catalogue"><button>Counters &amp; alarms ›</button></a><a href="#/agentran"><button>AgentRAN ›</button></a><a href="#/flow"><button>Message flow ›</button></a>
+  </header>
+  <div class="sessions" id="noc-sessions"></div>
+  <div class="cols cols3">
+    <div class="panel scroll" id="noc-in"></div>
+    <div class="panel scroll" id="noc-steps"></div>
+    <div class="panel scroll" id="noc-side"></div>
+  </div>
+</section>
+
+<!-- ============================================================ COUNTERS & ALARMS -->
+<section class="page" id="p-cat">
+  <header class="top">
+    <a class="back" href="#/">←</a>
+    <div><div class="title">Counters &amp; alarms</div>
+      <div class="subtitle">telemetry/catalogue.yaml · classification (counters → alarm type) in the alarm monitor · correlation (alarm type → counters) behind the NOC tools</div></div>
+    <div class="pills"><div class="pill" id="cat-pl"><div class="k">KPM subscription</div><div class="v">—</div></div></div>
+    <a href="#/noc"><button>NOC agent ›</button></a><a href="#/flow"><button>Message flow ›</button></a>
+  </header>
+  <div class="cols cols3">
+    <div class="panel scroll" id="cat-left"></div>
+    <div class="panel scroll" id="cat-mid"></div>
+    <div class="panel scroll" id="cat-right"></div>
+  </div>
+</section>
+
+<!-- ============================================================ AGENTRAN -->
+<section class="page" id="p-ar">
+  <header class="top">
+    <a class="back" href="#/">←</a>
+    <div><div class="title">AgentRAN PRB interference agent</div>
+      <div class="subtitle">AgentRAN BaseAgent + SharedState · Nemotron decides the UL PRB blocklist · guardrails · MCP tools → oCUDU scheduler</div></div>
+    <div class="pills"><div class="pill" id="ar-pl"><div class="k">Mode</div><div class="v">—</div></div></div>
+    <a href="#/noc"><button>NOC agent ›</button></a><a href="#/flow"><button>Message flow ›</button></a>
+  </header>
+  <div class="cols cols3">
+    <div class="panel scroll" id="ar-in"></div>
+    <div class="panel scroll" id="ar-steps"></div>
+    <div class="panel scroll" id="ar-side"></div>
+  </div>
+</section>
+
+<!-- ============================================================ MESSAGE FLOW -->
+<section class="page" id="p-flow">
+  <header class="top">
+    <a class="back" href="#/">←</a>
+    <div><div class="title">Message flow</div>
+      <div class="subtitle">Every message between the network, the counters, the agents and the LLM · click a message for its payload</div></div>
+    <div class="pills"><label class="chk"><input type="checkbox" id="flow-tools" checked> tool results</label><label class="chk"><input type="checkbox" id="flow-reads"> routine closed-loop reads</label></div>
+  </header>
+  <div class="cols" style="grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)">
+    <div class="panel scroll" id="flow-seq"></div>
+    <div class="panel scroll" id="flow-detail"><div class="empty">Click a message to see its payload.</div></div>
+  </div>
+</section>
+
+<script src="/static/core.js"></script>
+<script src="/static/overview.js"></script>
+<script src="/static/arch.js"></script>
+<script src="/static/seq.js"></script>
+<script src="/static/noc.js"></script>
+<script src="/static/agentran.js"></script>
+<script src="/static/flow.js"></script>
+<script src="/static/catalogue.js"></script>
+</body>
+</html>

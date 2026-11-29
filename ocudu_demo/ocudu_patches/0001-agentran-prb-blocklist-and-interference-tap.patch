@@ -1,0 +1,779 @@
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+index cee8926..4ee022e 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h"
+ #include "nlohmann/json.hpp"
++#include "ocudu/scheduler/sched_prb_blocklist.h"
+ #include "ocudu/ran/arfcn.h"
+ #include "ocudu/ran/pci.h"
+ #include "ocudu/ran/sib/cell_reselection.h"
+@@ -822,3 +823,93 @@ expected<nlohmann::json, std::string> sib_update_remote_command::execute(const n
+ 
+   return make_unexpected("SIB update command procedure failed to be applied by the DU");
+ }
++
++// ---------------------------------------------------------------------------------------------------------------------
++// AgentRAN demo: runtime PRB blocklist.
++
++static expected<std::pair<unsigned, sched_prb_blocklist::direction>, std::string>
++parse_blocklist_target(const nlohmann::json& json)
++{
++  unsigned cell_index = 0;
++  if (auto it = json.find("cell_index"); it != json.end()) {
++    if (!it->is_number_unsigned() || it->get<uint64_t>() >= sched_prb_blocklist::MAX_CELLS) {
++      return make_unexpected("'cell_index' must be an unsigned integer lower than 16");
++    }
++    cell_index = it->get<unsigned>();
++  }
++  auto dir_it = json.find("direction");
++  if (dir_it == json.end() || !dir_it->is_string()) {
++    return make_unexpected("'direction' is mandatory and must be \"ul\" or \"dl\"");
++  }
++  const std::string& dir_str = dir_it->get_ref<const std::string&>();
++  if (dir_str != "ul" && dir_str != "dl") {
++    return make_unexpected("'direction' must be \"ul\" or \"dl\"");
++  }
++  return std::make_pair(cell_index, dir_str == "ul" ? sched_prb_blocklist::direction::ul : sched_prb_blocklist::direction::dl);
++}
++
++static nlohmann::json blocklist_to_ranges(const std::array<uint64_t, sched_prb_blocklist::NOF_WORDS>& words)
++{
++  nlohmann::json ranges = nlohmann::json::array();
++  int            start  = -1;
++  for (unsigned crb = 0; crb <= MAX_NOF_PRBS; ++crb) {
++    const bool blocked = crb < MAX_NOF_PRBS && ((words[crb / 64] >> (crb % 64)) & 1U);
++    if (blocked && start < 0) {
++      start = static_cast<int>(crb);
++    } else if (!blocked && start >= 0) {
++      ranges.push_back({start, static_cast<int>(crb)});
++      start = -1;
++    }
++  }
++  return ranges;
++}
++
++expected<nlohmann::json, std::string> prb_blocklist_set_remote_command::execute(const nlohmann::json& json)
++{
++  auto target = parse_blocklist_target(json);
++  if (!target) {
++    return make_unexpected(target.error());
++  }
++  auto ranges_it = json.find("ranges");
++  if (ranges_it == json.end() || !ranges_it->is_array()) {
++    return make_unexpected("'ranges' is mandatory and must be an array of [start, stop) pairs");
++  }
++  std::array<uint64_t, sched_prb_blocklist::NOF_WORDS> words{};
++  for (const auto& r : *ranges_it) {
++    if (!r.is_array() || r.size() != 2 || !r[0].is_number_unsigned() || !r[1].is_number_unsigned()) {
++      return make_unexpected("each range must be a pair of unsigned integers [start, stop)");
++    }
++    const uint64_t start = r[0].get<uint64_t>();
++    const uint64_t stop  = r[1].get<uint64_t>();
++    if (start >= stop || stop > MAX_NOF_PRBS) {
++      return make_unexpected("invalid range: require start < stop <= 275");
++    }
++    for (uint64_t crb = start; crb != stop; ++crb) {
++      words[crb / 64] |= uint64_t{1} << (crb % 64);
++    }
++  }
++  sched_prb_blocklist::instance().set(target->first, target->second, words);
++
++  nlohmann::json result;
++  result["cell_index"] = target->first;
++  result["direction"]  = json["direction"];
++  result["ranges"]     = blocklist_to_ranges(words);
++  return result;
++}
++
++expected<nlohmann::json, std::string> prb_blocklist_get_remote_command::execute(const nlohmann::json& json)
++{
++  unsigned cell_index = 0;
++  if (auto it = json.find("cell_index"); it != json.end()) {
++    if (!it->is_number_unsigned() || it->get<uint64_t>() >= sched_prb_blocklist::MAX_CELLS) {
++      return make_unexpected("'cell_index' must be an unsigned integer lower than 16");
++    }
++    cell_index = it->get<unsigned>();
++  }
++  auto&          bl = sched_prb_blocklist::instance();
++  nlohmann::json result;
++  result["cell_index"] = cell_index;
++  result["ul"]         = blocklist_to_ranges(bl.get(cell_index, sched_prb_blocklist::direction::ul));
++  result["dl"]         = blocklist_to_ranges(bl.get(cell_index, sched_prb_blocklist::direction::dl));
++  return result;
++}
+diff --git a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+index e1a37e1..bd1b3b7 100644
+--- a/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
++++ b/apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.h
+@@ -71,4 +71,28 @@ public:
+   expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
+ };
+ 
++/// \brief AgentRAN demo: sets the runtime PRB blocklist used by the UE scheduler.
++///
++/// Example: {"cmd": "prb_blocklist_set", "cell_index": 0, "direction": "ul", "ranges": [[60, 80]]}
++/// Each range is [start, stop) in CRBs. An empty "ranges" list clears the blocklist.
++class prb_blocklist_set_remote_command : public app_services::remote_command
++{
++public:
++  std::string_view get_name() const override { return "prb_blocklist_set"; }
++  std::string_view get_description() const override
++  {
++    return "Sets the CRB ranges the UE scheduler must not use (direction ul|dl, ranges [[start,stop),...])";
++  }
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++};
++
++/// \brief AgentRAN demo: reports the runtime PRB blocklist.
++class prb_blocklist_get_remote_command : public app_services::remote_command
++{
++public:
++  std::string_view get_name() const override { return "prb_blocklist_get"; }
++  std::string_view get_description() const override { return "Reports the UL/DL CRB blocklist of a cell"; }
++  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
++};
++
+ } // namespace ocudu
+diff --git a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+index 13de55f..29a3cbf 100644
+--- a/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
++++ b/apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp
+@@ -229,6 +229,8 @@ static application_unit_commands create_application_unit_commands(
+   commands.remote.push_back(std::make_unique<ssb_modify_remote_command>(configurator));
+   commands.remote.push_back(std::make_unique<rrm_policy_ratio_remote_command>(configurator));
+   commands.remote.push_back(std::make_unique<sib_update_remote_command>(configurator));
++  commands.remote.push_back(std::make_unique<prb_blocklist_set_remote_command>());
++  commands.remote.push_back(std::make_unique<prb_blocklist_get_remote_command>());
+ 
+   return commands;
+ }
+diff --git a/include/ocudu/scheduler/sched_prb_blocklist.h b/include/ocudu/scheduler/sched_prb_blocklist.h
+new file mode 100644
+index 0000000..e475102
+--- /dev/null
++++ b/include/ocudu/scheduler/sched_prb_blocklist.h
+@@ -0,0 +1,99 @@
++// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++//
++// AgentRAN demo: runtime PRB blocklist shared between the remote control server (writer) and the UE scheduler
++// (reader). The scheduler treats blocked PRBs as already occupied, so no UE PDSCH/PUSCH grant is placed on them.
++// Common channels (SSB, SIB, RAR, Msg3, PUCCH, fallback) are not affected.
++
++#pragma once
++
++#include "ocudu/ran/resource_allocation/rb_bitmap.h"
++#include "ocudu/ran/resource_block.h"
++#include <array>
++#include <atomic>
++#include <cstdint>
++
++namespace ocudu {
++
++class sched_prb_blocklist
++{
++public:
++  static constexpr unsigned MAX_CELLS = 16;
++  static constexpr unsigned NOF_WORDS = (MAX_NOF_PRBS + 63) / 64;
++
++  enum class direction : uint8_t { ul = 0, dl = 1 };
++
++  /// Global instance (one per process).
++  static sched_prb_blocklist& instance()
++  {
++    static sched_prb_blocklist inst;
++    return inst;
++  }
++
++  /// Replaces the blocked PRB set of a cell/direction. Bits beyond MAX_NOF_PRBS are ignored.
++  void set(unsigned cell_index, direction dir, const std::array<uint64_t, NOF_WORDS>& words)
++  {
++    if (cell_index >= MAX_CELLS) {
++      return;
++    }
++    auto& dst = masks[cell_index][static_cast<unsigned>(dir)];
++    for (unsigned i = 0; i != NOF_WORDS; ++i) {
++      dst.words[i].store(words[i], std::memory_order_relaxed);
++    }
++    dst.version.fetch_add(1, std::memory_order_release);
++  }
++
++  /// Returns the blocked PRB words of a cell/direction.
++  std::array<uint64_t, NOF_WORDS> get(unsigned cell_index, direction dir) const
++  {
++    std::array<uint64_t, NOF_WORDS> out{};
++    if (cell_index >= MAX_CELLS) {
++      return out;
++    }
++    const auto& src = masks[cell_index][static_cast<unsigned>(dir)];
++    for (unsigned i = 0; i != NOF_WORDS; ++i) {
++      out[i] = src.words[i].load(std::memory_order_relaxed);
++    }
++    return out;
++  }
++
++  /// Returns true if any PRB is blocked for the given cell/direction (cheap check for the scheduler hot path).
++  bool any(unsigned cell_index, direction dir) const
++  {
++    if (cell_index >= MAX_CELLS) {
++      return false;
++    }
++    const auto& src = masks[cell_index][static_cast<unsigned>(dir)];
++    for (unsigned i = 0; i != NOF_WORDS; ++i) {
++      if (src.words[i].load(std::memory_order_relaxed) != 0) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  /// Marks the blocked PRBs as used in a BWP-relative bitmap (PRB index = CRB index - bwp_crb_start).
++  template <typename Bitmap>
++  void apply(unsigned cell_index, direction dir, unsigned bwp_crb_start, Bitmap& used) const
++  {
++    if (not any(cell_index, dir)) {
++      return;
++    }
++    const auto words = get(cell_index, dir);
++    for (unsigned crb = bwp_crb_start, e = std::min<unsigned>(MAX_NOF_PRBS, bwp_crb_start + used.size()); crb < e;
++         ++crb) {
++      if ((words[crb / 64] >> (crb % 64)) & 1U) {
++        used.set(crb - bwp_crb_start);
++      }
++    }
++  }
++
++private:
++  struct mask_t {
++    std::array<std::atomic<uint64_t>, NOF_WORDS> words{};
++    std::atomic<uint32_t>                        version{0};
++  };
++  std::array<std::array<mask_t, 2>, MAX_CELLS> masks{};
++};
++
++} // namespace ocudu
+diff --git a/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp b/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
+index bd64c0c..74ae919 100644
+--- a/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
++++ b/lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp
+@@ -4,6 +4,7 @@
+ // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
+ 
+ #include "intra_slice_scheduler.h"
++#include "ocudu/scheduler/sched_prb_blocklist.h"
+ #include "../logging/cell_metrics_handler.h"
+ #include "../ue_context/ue_cell_repository.h"
+ #include "ocudu/ran/pdcch/search_space.h"
+@@ -971,6 +972,9 @@ void intra_slice_scheduler::update_used_dl_vrbs(const dl_ran_slice_candidate& sl
+     used_prbs.fill(0, prb_lims.start());
+     used_prbs.fill(prb_lims.stop(), used_prbs.size());
+   }
++  // AgentRAN demo: PRBs blocked at runtime (e.g. due to interference) are treated as occupied.
++  sched_prb_blocklist::instance().apply(
++      cell_alloc.cfg.cell_index, sched_prb_blocklist::direction::dl, ss_info.dl_crb_lims.start(), used_prbs);
+ 
+   // Perform inverse VRB-to-PRB mapping when interleaving is enabled for this slice/BWP.
+   if (enable_pdsch_interleaving) {
+@@ -1034,7 +1038,10 @@ void intra_slice_scheduler::update_used_ul_vrbs(const ul_ran_slice_candidate& sl
+     return;
+   }
+ 
+-  used_ul_vrbs = cell_alloc[pusch_slot]
+-                     .ul_res_grid.used_prbs(init_ul_bwp.generic_params.scs, ul_crb_lims, symbols_to_check)
+-                     .convert_to<vrb_bitmap>();
++  prb_bitmap used_ul_prbs =
++      cell_alloc[pusch_slot].ul_res_grid.used_prbs(init_ul_bwp.generic_params.scs, ul_crb_lims, symbols_to_check);
++  // AgentRAN demo: PRBs blocked at runtime (e.g. due to UL interference) are treated as occupied.
++  sched_prb_blocklist::instance().apply(
++      cell_alloc.cfg.cell_index, sched_prb_blocklist::direction::ul, ul_crb_lims.start(), used_ul_prbs);
++  used_ul_vrbs = used_ul_prbs.convert_to<vrb_bitmap>();
+ }
+diff --git a/plugins/prb_interference_tap/CMakeLists.txt b/plugins/prb_interference_tap/CMakeLists.txt
+new file mode 100644
+index 0000000..c7f8ebf
+--- /dev/null
++++ b/plugins/prb_interference_tap/CMakeLists.txt
+@@ -0,0 +1,5 @@
++# AgentRAN demo: PHY tap that measures the per-PRB UL noise-plus-interference power on unscheduled resource elements
++# and exports it as JSON over UDP. Enable it in the gNB config with:
++#   expert_phy: { enable_phy_tap: true, phy_tap_arguments: "udp=127.0.0.1:55555,period_ms=500" }
++target_sources(ocudu_upper_phy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/prb_interference_tap.cpp)
++target_compile_definitions(ocudu_upper_phy PRIVATE OCUDU_HAS_PHY_TAP)
+diff --git a/plugins/prb_interference_tap/prb_interference_tap.cpp b/plugins/prb_interference_tap/prb_interference_tap.cpp
+new file mode 100644
+index 0000000..f6f57e3
+--- /dev/null
++++ b/plugins/prb_interference_tap/prb_interference_tap.cpp
+@@ -0,0 +1,469 @@
++// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
++// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
++//
++// AgentRAN demo PHY tap: per-PRB UL noise + interference (N+I) counter.
++//
++// For every received UL slot, the REs of PRBs that carry no PUSCH/PUCCH (and symbols that carry no SRS) are averaged
++// per PRB, giving the received noise-plus-interference power per PRB, the per-PRB equivalent of the RTWP / "UL
++// interference power per PRB" counters used by RAN operations. The total received power per PRB (signal included) is
++// also reported. Results are averaged over a reporting period and sent as one JSON datagram per period over UDP.
++//
++// Arguments (comma separated key=value): udp=<ip>:<port> (default 127.0.0.1:55555), period_ms=<ms> (default 500),
++// cal_db=<dB offset added to the raw dBFS values> (default 0), guard=<PRBs excluded on each side of a PUSCH
++// allocation> (default 6), quiet=<0|1 also measure grids of slots without UL requests> (default 0).
++
++#include "ocudu/adt/complex.h"
++#include "ocudu/phy/support/resource_grid_reader.h"
++#include "ocudu/phy/upper/phy_tap/phy_tap.h"
++#include "ocudu/phy/upper/upper_phy_factories.h"
++#include "ocudu/ran/resource_allocation/rb_bitmap.h"
++#include "ocudu/ran/resource_block.h"
++#include <arpa/inet.h>
++#include <array>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <netinet/in.h>
++#include <string>
++#include <sys/socket.h>
++#include <unistd.h>
++#include <variant>
++#include <vector>
++
++using namespace ocudu;
++
++namespace {
++
++struct tap_args {
++  std::string ip        = "127.0.0.1";
++  uint16_t    port      = 55555;
++  unsigned    period_ms = 500;
++  float       cal_db    = 0.0F;
++  bool        quiet     = false; // also measure "quiet" grids (slots without UL requests)
++  unsigned    guard     = 6;     // PRBs around PUSCH allocations excluded (UE in-band emission / leakage)
++};
++
++tap_args parse_args(const std::string& str)
++{
++  tap_args    args;
++  std::size_t pos = 0;
++  while (pos < str.size()) {
++    std::size_t end = str.find_first_of(",;", pos);
++    if (end == std::string::npos) {
++      end = str.size();
++    }
++    std::string kv = str.substr(pos, end - pos);
++    pos            = end + 1;
++    auto eq        = kv.find('=');
++    if (eq == std::string::npos) {
++      continue;
++    }
++    std::string key = kv.substr(0, eq);
++    std::string val = kv.substr(eq + 1);
++    if (key == "udp") {
++      auto colon = val.rfind(':');
++      if (colon != std::string::npos) {
++        args.ip   = val.substr(0, colon);
++        args.port = static_cast<uint16_t>(std::stoul(val.substr(colon + 1)));
++      }
++    } else if (key == "period_ms") {
++      args.period_ms = std::max(50UL, std::stoul(val));
++    } else if (key == "cal_db") {
++      args.cal_db = std::stof(val);
++    } else if (key == "guard") {
++      args.guard = std::stoul(val);
++    } else if (key == "quiet") {
++      args.quiet = (val == "1" || val == "true");
++    }
++  }
++  return args;
++}
++
++/// Accumulates per-PRB measurements from all uplink processors and periodically reports them.
++class prb_ni_aggregator
++{
++public:
++  prb_ni_aggregator(unsigned nof_rb_, unsigned nof_ports_, const tap_args& args_) :
++    nof_rb(std::min(nof_rb_, static_cast<unsigned>(MAX_NOF_PRBS))), nof_ports(nof_ports_), args(args_)
++  {
++    sock = ::socket(AF_INET, SOCK_DGRAM, 0);
++    std::memset(&dest, 0, sizeof(dest));
++    dest.sin_family = AF_INET;
++    dest.sin_port   = htons(args.port);
++    ::inet_pton(AF_INET, args.ip.c_str(), &dest.sin_addr);
++    last_report = std::chrono::steady_clock::now();
++    reset();
++    std::fprintf(stderr,
++                 "[prb_interference_tap] nof_rb=%u nof_ports=%u -> udp://%s:%u every %u ms\n",
++                 nof_rb,
++                 nof_ports,
++                 args.ip.c_str(),
++                 args.port,
++                 args.period_ms);
++  }
++
++  ~prb_ni_aggregator()
++  {
++    if (sock >= 0) {
++      ::close(sock);
++    }
++  }
++
++  unsigned get_nof_rb() const { return nof_rb; }
++  bool     measure_quiet() const { return args.quiet; }
++  unsigned guard_prbs() const { return args.guard; }
++
++  /// Adds one slot of measurements. \c ni_lin holds the per-PRB mean RE power of unoccupied PRBs (negative if the PRB
++  /// was occupied); \c tot_lin the per-PRB mean RE power regardless of occupancy.
++  void add_slot(slot_point slot, const std::array<float, MAX_NOF_PRBS>& ni_lin, const std::array<float, MAX_NOF_PRBS>& tot_lin, const crb_bitmap& pusch_prbs, const crb_bitmap& ni_from_dmrs, unsigned nof_occupied, bool quiet_path)
++  {
++    std::lock_guard<std::mutex> lock(mutex);
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      if (ni_lin[i] >= 0) {
++        ni_sum[i] += ni_lin[i];
++        ni_max[i] = std::max(ni_max[i], ni_lin[i]);
++        ++ni_cnt[i];
++        dmrs_cnt[i] += ni_from_dmrs.test(i) ? 1 : 0;
++      }
++      tot_sum[i] += tot_lin[i];
++      pusch_cnt[i] += pusch_prbs.test(i) ? 1 : 0;
++    }
++    ++nof_slots;
++    nof_quiet += quiet_path ? 1 : 0;
++    occupied_sum += nof_occupied;
++    last_slot = slot;
++
++    auto now = std::chrono::steady_clock::now();
++    if (now - last_report >= std::chrono::milliseconds(args.period_ms)) {
++      report(now);
++    }
++  }
++
++private:
++  void reset()
++  {
++    ni_sum.fill(0);
++    ni_max.fill(0);
++    ni_cnt.fill(0);
++    tot_sum.fill(0);
++    pusch_cnt.fill(0);
++    dmrs_cnt.fill(0);
++    nof_slots    = 0;
++    nof_quiet    = 0;
++    occupied_sum = 0;
++  }
++
++  static void append_db(std::string& out, double lin, float cal_db)
++  {
++    char buf[32];
++    if (lin <= 0) {
++      out += "null";
++      return;
++    }
++    std::snprintf(buf, sizeof(buf), "%.2f", 10.0 * std::log10(lin) + cal_db);
++    out += buf;
++  }
++
++  void report(std::chrono::steady_clock::time_point now)
++  {
++    double      ms = std::chrono::duration<double, std::milli>(now - last_report).count();
++    std::string json;
++    json.reserve(8192);
++    char hdr[256];
++    std::snprintf(hdr,
++                  sizeof(hdr),
++                  "{\"type\":\"prb_ni\",\"ts\":%.3f,\"sfn\":%u,\"slot\":%u,\"nof_prb\":%u,\"nof_ports\":%u,"
++                  "\"period_ms\":%.1f,\"slots\":%u,\"quiet_slots\":%u,\"avg_occupied_prbs\":%.2f,\"cal_db\":%.2f,",
++                  std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(),
++                  last_slot.valid() ? last_slot.sfn() : 0U,
++                  last_slot.valid() ? last_slot.slot_index() : 0U,
++                  nof_rb,
++                  nof_ports,
++                  ms,
++                  nof_slots,
++                  nof_quiet,
++                  nof_slots ? static_cast<double>(occupied_sum) / nof_slots : 0.0,
++                  args.cal_db);
++    json += hdr;
++    json += "\"ni_db\":[";
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      append_db(json, ni_cnt[i] ? ni_sum[i] / ni_cnt[i] : 0.0, args.cal_db);
++      json += (i + 1 != nof_rb) ? "," : "";
++    }
++    json += "],\"ni_max_db\":[";
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      append_db(json, ni_max[i], args.cal_db);
++      json += (i + 1 != nof_rb) ? "," : "";
++    }
++    json += "],\"rssi_db\":[";
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      append_db(json, nof_slots ? tot_sum[i] / nof_slots : 0.0, args.cal_db);
++      json += (i + 1 != nof_rb) ? "," : "";
++    }
++    json += "],\"ni_samples\":[";
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      json += std::to_string(ni_cnt[i]);
++      json += (i + 1 != nof_rb) ? "," : "";
++    }
++    // Samples of N+I taken on the empty DM-RS REs inside a PUSCH allocation (subset of ni_samples).
++    json += "],\"ni_dmrs_samples\":[";
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      json += std::to_string(dmrs_cnt[i]);
++      json += (i + 1 != nof_rb) ? "," : "";
++    }
++    // Fraction of the processed UL slots in which each PRB carried PUSCH (the UL PRB usage map).
++    json += "],\"pusch_use\":[";
++    for (unsigned i = 0; i != nof_rb; ++i) {
++      char b[16];
++      std::snprintf(b, sizeof(b), "%.3f", nof_slots ? static_cast<double>(pusch_cnt[i]) / nof_slots : 0.0);
++      json += b;
++      json += (i + 1 != nof_rb) ? "," : "";
++    }
++    json += "]}";
++    if (sock >= 0) {
++      ::sendto(sock, json.data(), json.size(), MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&dest), sizeof(dest));
++    }
++    last_report = now;
++    reset();
++  }
++
++  const unsigned                        nof_rb;
++  const unsigned                        nof_ports;
++  const tap_args                        args;
++  int                                   sock = -1;
++  sockaddr_in                           dest;
++  std::mutex                            mutex;
++  std::array<double, MAX_NOF_PRBS>      ni_sum;
++  std::array<float, MAX_NOF_PRBS>       ni_max;
++  std::array<unsigned, MAX_NOF_PRBS>    ni_cnt;
++  std::array<double, MAX_NOF_PRBS>      tot_sum;
++  std::array<unsigned, MAX_NOF_PRBS>    pusch_cnt;
++  std::array<unsigned, MAX_NOF_PRBS>    dmrs_cnt;
++  unsigned                              nof_slots    = 0;
++  unsigned                              nof_quiet    = 0;
++  uint64_t                              occupied_sum = 0;
++  slot_point                            last_slot;
++  std::chrono::steady_clock::time_point last_report;
++};
++
++class prb_interference_tap : public phy_tap
++{
++public:
++  explicit prb_interference_tap(std::shared_ptr<prb_ni_aggregator> agg_) : agg(std::move(agg_)) {}
++
++  void handle_ul_symbol(resource_grid_writer&                                     grid_writer,
++                        const resource_grid_reader&                               grid_reader,
++                        slot_point                                                slot,
++                        unsigned                                                  symbol,
++                        span<const uplink_pdu_slot_repository::pusch_pdu>         pusch_pdus,
++                        span<const uplink_pdu_slot_repository::pucch_pdu>         pucch_pdus,
++                        span<const pucch_processor::format1_common_configuration> pucch_f1_pdus,
++                        span<const uplink_pdu_slot_repository::srs_pdu>           srs_pdus) override
++  {
++    if (!cur_slot.valid() || cur_slot != slot || symbol == 0) {
++      cur_slot = slot;
++      occupied.reset();
++      pusch_prbs.reset();
++      dmrs_empty_prbs.reset();
++      dmrs_syms.reset();
++      srs_present = false;
++    }
++
++    for (const auto& pdu : pusch_pdus) {
++      const auto& c = pdu.common;
++      const crb_bitmap mask  = c.freq_alloc.get_crb_mask(c.bwp_start_rb, c.bwp_size_rb);
++      const unsigned   guard = agg->guard_prbs();
++      mask.for_each(0, mask.size(), [this](std::size_t i) {
++        if (i < pusch_prbs.size()) {
++          pusch_prbs.set(i);
++        }
++      });
++      // DM-RS type 1 with both CDM groups left without data: the REs of CDM group 1 (odd subcarriers) carry no
++      // signal from single-port / CDM-group-0 transmissions, so they hold only noise plus interference. This
++      // measures N+I inside the PRBs the UE is scheduled on.
++      if (const auto* d = std::get_if<pusch_processor::dmrs_configuration>(&c.dmrs)) {
++        if (d->dmrs == dmrs_config_type::type1 && d->nof_cdm_groups_without_data == 2) {
++          mask.for_each(0, mask.size(), [this](std::size_t i) {
++            if (i < dmrs_empty_prbs.size()) {
++              dmrs_empty_prbs.set(i);
++            }
++          });
++          for (unsigned l = 0; l != c.dmrs_symbol_mask.size(); ++l) {
++            if (c.dmrs_symbol_mask.test(l)) {
++              dmrs_syms.set(l);
++            }
++          }
++        }
++      }
++      // Mark the allocation plus a guard band on each side: the UE's in-band emission next to its PUSCH would
++      // otherwise be counted as interference on the adjacent (unscheduled) PRBs.
++      mask.for_each(0, mask.size(), [this, guard](std::size_t i) {
++        const std::size_t lo = i >= guard ? i - guard : 0;
++        const std::size_t hi = std::min<std::size_t>(i + guard + 1, occupied.size());
++        for (std::size_t j = lo; j < hi; ++j) {
++          occupied.set(j);
++        }
++      });
++    }
++    for (const auto& pdu : pucch_pdus) {
++      std::visit(
++          [this](const auto& cfg) {
++            using T = std::decay_t<decltype(cfg)>;
++            if constexpr (std::is_same_v<T, pucch_processor::format2_configuration> ||
++                          std::is_same_v<T, pucch_processor::format3_configuration>) {
++              mark(cfg.bwp_start_rb + cfg.prbs.start(), cfg.prbs.length());
++              if (cfg.second_hop_prb) {
++                mark(cfg.bwp_start_rb + *cfg.second_hop_prb, cfg.prbs.length());
++              }
++            } else {
++              mark(cfg.bwp_start_rb + cfg.starting_prb, 1);
++              if (cfg.second_hop_prb) {
++                mark(cfg.bwp_start_rb + *cfg.second_hop_prb, 1);
++              }
++            }
++          },
++          pdu.config);
++    }
++    for (const auto& cfg : pucch_f1_pdus) {
++      mark(cfg.bwp_start_rb + cfg.starting_prb, 1);
++      if (cfg.second_hop_prb) {
++        mark(cfg.bwp_start_rb + *cfg.second_hop_prb, 1);
++      }
++    }
++    if (!srs_pdus.empty()) {
++      srs_present = true;
++    }
++
++    if (symbol + 1 == grid_reader.get_nof_symbols()) {
++      measure(grid_reader, slot, false);
++    }
++  }
++
++  void handle_prach_window(prach_buffer& buffer, const prach_buffer_context& context) override {}
++
++  void handle_quiet_grid(const resource_grid_reader& grid_reader, slot_point slot) override
++  {
++    if (!agg->measure_quiet()) {
++      return;
++    }
++    occupied.reset();
++    pusch_prbs.reset();
++    dmrs_empty_prbs.reset();
++    dmrs_syms.reset();
++    srs_present = false;
++    measure(grid_reader, slot, true);
++    cur_slot = {};
++  }
++
++private:
++  void mark(unsigned start, unsigned len)
++  {
++    for (unsigned i = start; i < std::min(start + len, static_cast<unsigned>(MAX_NOF_PRBS)); ++i) {
++      occupied.set(i);
++    }
++  }
++
++  void measure(const resource_grid_reader& grid, slot_point slot, bool quiet_path)
++  {
++    const unsigned nof_rb    = std::min(agg->get_nof_rb(), static_cast<unsigned>(grid.get_nof_subc() / NOF_SUBCARRIERS_PER_RB));
++    const unsigned nof_syms  = grid.get_nof_symbols();
++    const unsigned last_sym  = srs_present ? std::min(nof_syms, 8U) : nof_syms;
++    const unsigned nof_ports = grid.get_nof_ports();
++
++    std::array<float, MAX_NOF_PRBS> acc{};
++    for (unsigned port = 0; port != nof_ports; ++port) {
++      for (unsigned l = 0; l != last_sym; ++l) {
++        span<const cbf16_t> view = grid.get_view(port, l);
++        for (unsigned rb = 0; rb != nof_rb; ++rb) {
++          float e = 0;
++          for (unsigned k = 0; k != NOF_SUBCARRIERS_PER_RB; ++k) {
++            cf_t v = to_cf(view[rb * NOF_SUBCARRIERS_PER_RB + k]);
++            e += v.real() * v.real() + v.imag() * v.imag();
++          }
++          acc[rb] += e;
++        }
++      }
++    }
++    const float norm = 1.0F / static_cast<float>(nof_ports * last_sym * NOF_SUBCARRIERS_PER_RB);
++
++    // N+I on the empty DM-RS REs (odd subcarriers of the DM-RS symbols) of the scheduled PRBs.
++    std::array<float, MAX_NOF_PRBS> dmrs_acc{};
++    unsigned                        nof_dmrs_res = 0;
++    if (dmrs_empty_prbs.any()) {
++      for (unsigned port = 0; port != nof_ports; ++port) {
++        for (unsigned l = 0; l != nof_syms; ++l) {
++          if (!dmrs_syms.test(l)) {
++            continue;
++          }
++          span<const cbf16_t> view = grid.get_view(port, l);
++          for (unsigned rb = 0; rb != nof_rb; ++rb) {
++            if (!dmrs_empty_prbs.test(rb)) {
++              continue;
++            }
++            float e = 0;
++            for (unsigned k = 1; k < NOF_SUBCARRIERS_PER_RB; k += 2) {
++              cf_t v = to_cf(view[rb * NOF_SUBCARRIERS_PER_RB + k]);
++              e += v.real() * v.real() + v.imag() * v.imag();
++            }
++            dmrs_acc[rb] += e;
++          }
++          nof_dmrs_res += (port == 0) ? NOF_SUBCARRIERS_PER_RB / 2 : 0;
++        }
++      }
++    }
++    const float dmrs_norm = nof_dmrs_res ? 1.0F / static_cast<float>(nof_ports * nof_dmrs_res) : 0.0F;
++    crb_bitmap  ni_from_dmrs(MAX_NOF_PRBS);
++
++    std::array<float, MAX_NOF_PRBS> ni_lin;
++    std::array<float, MAX_NOF_PRBS> tot_lin;
++    ni_lin.fill(-1);
++    tot_lin.fill(0);
++    unsigned nof_occ = 0;
++    for (unsigned rb = 0; rb != nof_rb; ++rb) {
++      tot_lin[rb] = acc[rb] * norm;
++      if (!occupied.test(rb)) {
++        ni_lin[rb] = acc[rb] * norm;
++      } else {
++        ++nof_occ;
++        if (nof_dmrs_res && dmrs_empty_prbs.test(rb)) {
++          ni_lin[rb] = dmrs_acc[rb] * dmrs_norm;
++          ni_from_dmrs.set(rb);
++        }
++      }
++    }
++    agg->add_slot(slot, ni_lin, tot_lin, pusch_prbs, ni_from_dmrs, nof_occ, quiet_path);
++  }
++
++  std::shared_ptr<prb_ni_aggregator> agg;
++  slot_point                         cur_slot;
++  crb_bitmap                         occupied        = crb_bitmap(MAX_NOF_PRBS);
++  crb_bitmap                         pusch_prbs      = crb_bitmap(MAX_NOF_PRBS);
++  crb_bitmap                         dmrs_empty_prbs = crb_bitmap(MAX_NOF_PRBS);
++  symbol_slot_mask                   dmrs_syms       = symbol_slot_mask(MAX_NSYMB_PER_SLOT);
++  bool                               srs_present = false;
++};
++
++class prb_interference_tap_factory : public phy_tap_factory
++{
++public:
++  explicit prb_interference_tap_factory(std::shared_ptr<prb_ni_aggregator> agg_) : agg(std::move(agg_)) {}
++
++  std::unique_ptr<phy_tap> create() override { return std::make_unique<prb_interference_tap>(agg); }
++
++private:
++  std::shared_ptr<prb_ni_aggregator> agg;
++};
++
++} // namespace
++
++std::shared_ptr<phy_tap_factory> ocudu::create_phy_tap_factory(unsigned                               nof_rb,
++                                                               unsigned                               nof_ports,
++                                                               std::optional<tdd_ul_dl_config_common> tdd_pattern,
++                                                               const std::string& processor_arguments)
++{
++  auto agg = std::make_shared<prb_ni_aggregator>(nof_rb, nof_ports, parse_args(processor_arguments));
++  return std::make_shared<prb_interference_tap_factory>(std::move(agg));
++}
