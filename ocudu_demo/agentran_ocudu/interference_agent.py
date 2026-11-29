@@ -13,6 +13,14 @@ It runs in two ways:
   * continuous loop while its status is 'running' and an intent is set (closed-loop xApp-like behaviour, also
     restores PRBs once the interference disappears);
   * on demand via evaluate(), which the NOC reasoning agent calls from its apply_configuration tool.
+
+Role in the demo
+----------------
+This is the "act" half of the story: the NOC agent diagnoses and decides *that* PRBs should be blanked; this agent
+decides *which* ones from its own live view, applies the change to the oCUDU scheduler, and proves it worked
+(SINR / BLER / MCS before vs after). It is reused AgentRAN machinery (BaseAgent lifecycle, SharedState intent
+and status, MCP tool access) pointed at a new RAN. Every step is emitted (agent_thinking, agent_tool_call,
+agent_decision, agent_verify) so the AgentRAN page and the message-flow view of the dashboard can replay it.
 """
 
 import asyncio
@@ -34,6 +42,7 @@ from . import llm  # noqa: E402
 HERE = Path(__file__).resolve().parent
 
 CONFIG = {
+    # how often the closed loop re-evaluates on its own (the NOC hand-over triggers an immediate evaluation)
     "decision_interval_s": float(os.environ.get("PRB_AGENT_INTERVAL", "20")),
     "state_check_interval_s": 1.0,
     "kpm_window_s": 6.0,          # short, so a stale (pre-change) window does not drive the decision
@@ -43,11 +52,22 @@ CONFIG = {
     "nof_prb": 106,
 }
 
+# used when no intent was set in SharedState (the dashboard / NOC hand-over can set one)
 DEFAULT_INTENT = ("Protect uplink quality: keep PUSCH off PRBs with strong uplink interference, but release "
                   "PRBs as soon as the interference is gone so that capacity is not wasted.")
 
 
+def _fmt_findings(findings: list) -> str:
+    """The NOC's investigation as prompt text: one block per tool call, in the order the NOC made them."""
+    blocks = [f"Step {f['step']} · {f['tool']}({json.dumps(f.get('arguments') or {})}):\n{f['result']}"
+              for f in findings]
+    return ("NOC investigation before the hand-over (the steps of its SOP, in order; PRB positions are withheld: "
+            "use them for the root cause, ruled-out causes, persistence and impact, and localise the interfered "
+            "PRBs from the live counters below):\n" + "\n\n".join(blocks))
+
+
 def _fmt_prb_profile(prb: dict, bin_size: int = 2, key: str = "ni_dbm", scale: float = 1.0) -> str:
+    """Compress a 106-entry per-PRB list into 'start-end:value' bins for the LLM prompt (IoT or PUSCH usage)."""
     vals = prb.get(key) or []
     parts = []
     for s in range(0, len(vals), bin_size):
@@ -58,6 +78,13 @@ def _fmt_prb_profile(prb: dict, bin_size: int = 2, key: str = "ni_dbm", scale: f
 
 
 class PRBInterferenceAgent(BaseAgent):
+    """AgentRAN control agent that owns the UL PRB blocklist of the oCUDU cell.
+
+    shared_state: AgentRAN SharedState (agent status 'running'/'stopped', intent, history).
+    emit(kind, data): demo_server event bus, so every thought / tool call / decision shows up on the dashboard.
+    The MCP client runs mcp_ocudu.py as a child process over stdio.
+    """
+
     def __init__(self, shared_state, emit=None):
         super().__init__("prb_interference", shared_state)
         self.emit = emit or (lambda *a, **k: None)
@@ -74,7 +101,11 @@ class PRBInterferenceAgent(BaseAgent):
 
     # ------------------------------------------------------------------ loop
     async def call_tool(self, name: str, args: dict) -> str:
-        """Call an MCP tool through the worker task; returns the text content."""
+        """Call an MCP tool through the worker task; returns the text content.
+
+        Safe to call from any task (closed loop, NOC hand-over, dashboard button). Tool call and result are
+        emitted so the message-flow view shows AgentRAN -> MCP -> shim -> gNB.
+        """
         await asyncio.wait_for(self.connected.wait(), 30)
         fut = asyncio.get_running_loop().create_future()
         self.emit("agent_tool_call", {"agent": self.agent_type, "name": name, "arguments": args})
@@ -85,6 +116,7 @@ class PRBInterferenceAgent(BaseAgent):
         return res
 
     async def _mcp_worker(self):
+        """Execute queued MCP tool calls one by one inside the task that owns the MCP session."""
         while True:
             name, args, fut = await self._mcp_q.get()
             try:
@@ -94,6 +126,8 @@ class PRBInterferenceAgent(BaseAgent):
                 fut.set_exception(e)
 
     async def work_loop(self):
+        """BaseAgent entry point: open the MCP session (restarting it if it dies), sync the current blocklist from
+        the gNB, then run the closed loop until the agent is stopped."""
         while self.running:
             try:
                 async with self.client:
@@ -118,6 +152,11 @@ class PRBInterferenceAgent(BaseAgent):
                 await asyncio.sleep(3)
 
     async def _loop(self):
+        """Closed loop: every decision_interval_s, if the agent is 'running' and the LLM is up, run evaluate().
+
+        This is what releases the PRBs on its own once the jammer is switched off, without any NOC involvement.
+        An error is reported and pushes the next attempt back one full interval.
+        """
         while self.running:
             try:
                 if self.state.get_status(self.agent_type) != "running":
@@ -137,18 +176,59 @@ class PRBInterferenceAgent(BaseAgent):
             await asyncio.sleep(CONFIG["state_check_interval_s"])
 
     async def _sync_blocklist(self):
+        """Read the blocklist back from the gNB so decisions start from what is really applied
+        (it may have been changed by the dashboard or a previous run)."""
         try:
             data = json.loads(await self.call_tool("get_prb_blocklist", {}))
             self.current_ul_block = data.get("ul", []) if isinstance(data, dict) else []
         except Exception as e:  # noqa: BLE001
             print(f"[PRB-Interference Agent] could not read blocklist: {e}", flush=True)
 
+    def capabilities(self) -> dict:
+        """What this controller can do, published for consumers such as the NOC agent (like an O-RAN A1 policy
+        type, or the RAN function definitions an E2 node announces at setup).
+
+        The NOC does not hardcode AgentRAN's actions: noc_live builds apply_configuration's config_type enum and
+        description from this at the start of every incident, and validates requests against it. A consumer
+        states *what* and *why*; the controller picks the parameters (which PRBs). `suited_for` /
+        `not_suited_for` let the consumer judge whether an action fits its diagnosis, so it can take another
+        branch (e.g. a field ticket) when none does.
+        """
+        max_pct = int(CONFIG["max_block_fraction"] * 100)
+        return {
+            "controller": "AgentRAN PRB interference agent",
+            "scope": "gNB-OCUDU-01/Cell-1 uplink scheduler (oCUDU)",
+            "actions": [{
+                "config_type": "ul_prb_blanking",
+                "effect": "Excludes interfered UL PRB ranges from PUSCH scheduling (common channels unaffected).",
+                "requester_provides": "why the change is needed and what was observed; the controller selects "
+                                      "the PRB ranges from its own live per-PRB counters",
+                "constraints": [f"blocks at most {max_pct}% of the {CONFIG['nof_prb']} UL PRBs; a larger request "
+                                "is refused and the configuration is kept",
+                                "uplink only; no power, gain, MCS or downlink changes"],
+                "suited_for": "persistent narrowband UL interference confined to a contiguous PRB range",
+                "not_suited_for": "wideband UL noise rise (most of the carrier affected), RX path faults (LNA, "
+                                  "TMA, feeder), downlink problems",
+                "supervision": "closed loop: shrinks or releases the blocklist when the interference goes away",
+            }],
+        }
+
     async def _snapshot(self):
+        """Live KPM snapshot through MCP, with this agent's short window and its own IoT threshold."""
         return json.loads(await self.call_tool("get_kpm_snapshot", {
             "window_s": CONFIG["kpm_window_s"], "threshold_db": CONFIG["iot_threshold_db"]}))
 
     # ------------------------------------------------------------------ decision
-    def _prompt(self, snap: dict, intent: str, request: str | None, evidence: dict | None = None) -> list:
+    def _prompt(self, snap: dict, intent: str, request: str | None, evidence: dict | None = None,
+                findings: list | None = None) -> list:
+        """Build the decision prompt: intent, the NOC request, evidence and investigation findings (if handed
+        over), the live per-PRB IoT and PUSCH usage, UE KPIs, the current blocklist, the last decisions and the
+        rules.
+
+        Everything from the NOC arrives with PRB positions withheld (noc_live.withhold_prb_positions): the NOC
+        explains *why* (root cause, ruled-out causes, persistence, impact), and AgentRAN localises the interfered
+        PRBs from the live counters below. The model must end with a JSON decision (block / clear / keep).
+        """
         prb = snap.get("prb_interference") or {}
         ues = snap.get("ues") or {}
         history = "\n".join(
@@ -162,7 +242,8 @@ class PRBInterferenceAgent(BaseAgent):
             "the largest free contiguous segment. Decide the UL PRB blocklist that best satisfies the intent.")
         user = f"""Intent: {intent}
 {('Request from NOC: ' + request) if request else ''}
-{('Evidence from the NOC counter correlation (check it against the live counters below): ' + json.dumps(evidence)) if evidence else ''}
+{('Evidence from the NOC counter correlation: ' + json.dumps(evidence)) if evidence else ''}
+{_fmt_findings(findings) if findings else ''}
 
 Per-PRB UL interference over thermal (IoT = N+I rise over the per-PRB clean baseline), mean over the last
 {prb.get('window_s')} s, dB (PRB range:value):
@@ -192,6 +273,12 @@ Answer with reasoning in plain text, then a final JSON object:
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
     def _guardrails(self, decision: dict) -> tuple[list, list]:
+        """Turn the LLM's decision into a safe blocklist; returns (ranges to apply, notes on what was changed).
+
+        Deterministic safety net between the LLM and the scheduler: clip to the carrier, drop malformed / empty
+        ranges, merge overlaps, and reject the whole change (keep the current list) if it would block more than
+        max_block_fraction of the PRBs. The notes are shown with the decision on the dashboard.
+        """
         notes = []
         action = (decision or {}).get("action", "keep")
         if action == "keep":
@@ -225,21 +312,29 @@ Answer with reasoning in plain text, then a final JSON object:
         return merged, notes
 
     async def evaluate(self, trigger: str = "periodic", request: str | None = None,
-                       evidence: dict | None = None) -> dict:
-        """Run one sense -> decide -> act -> verify cycle. Returns the decision record."""
+                       evidence: dict | None = None, findings: list | None = None) -> dict:
+        """Run one sense -> decide -> act -> verify cycle. Returns the decision record.
+
+        trigger: 'periodic' (closed loop), or e.g. 'noc' when called by the NOC agent's apply_configuration
+        (then `request` is the NOC intent text, `evidence` its correlated counters and `findings` every step of
+        its investigation, all with PRB positions withheld).
+        Steps: sync blocklist + snapshot (sense) -> LLM + guardrails (decide) -> set_ul_prb_blocklist only if the
+        list changes (act) -> wait settle_s and compare KPIs before/after (verify). The lock prevents a periodic
+        and a NOC-triggered evaluation from interleaving. The returned record is what the NOC agent reports back.
+        """
         async with self.lock:
             intent = self.state.get_intent(self.agent_type) or DEFAULT_INTENT
             await self._sync_blocklist()
             before = await self._snapshot()
-            messages = self._prompt(before, intent, request, evidence)
+            messages = self._prompt(before, intent, request, evidence, findings)
             self.emit("agent_thinking", {"agent": self.agent_type, "trigger": trigger, "request": request,
-                                         "evidence": evidence,
+                                         "evidence": evidence, "findings": findings,
                                          "system": messages[0]["content"], "user": messages[1]["content"]})
             t0 = time.time()
             out = await llm.chat(messages, temperature=0.2, max_tokens=6000)
             decision = llm.last_json_object(out["content"]) or {"action": "keep", "reasoning": "unparseable answer"}
             ranges, notes = self._guardrails(decision)
-            changed = ranges != self.current_ul_block
+            changed = ranges != self.current_ul_block  # only touch the gNB when the blocklist really changes
             record = {
                 "time": time.strftime("%H:%M:%S"), "t": time.time(), "trigger": trigger, "request": request,
                 "intent": intent, "llm_seconds": round(time.time() - t0, 1), "reasoning": out["reasoning"],
@@ -253,6 +348,7 @@ Answer with reasoning in plain text, then a final JSON object:
                 record["tool_result"] = await self.call_tool("set_ul_prb_blocklist", {
                     "ranges": ranges, "reasoning": decision.get("reasoning", "")})
                 self.current_ul_block = ranges
+            # verify: give the scheduler and the KPM window time to reflect the change, then measure again
             if changed:
                 await asyncio.sleep(CONFIG["settle_s"])
                 after = await self._snapshot()
@@ -268,6 +364,7 @@ Answer with reasoning in plain text, then a final JSON object:
             return record
 
     async def handle_command(self, command):
+        """AgentRAN command hook; adds 'clear_all_blocks' (dashboard reset) on top of the BaseAgent commands."""
         if command["type"] == "clear_all_blocks":
             await self.call_tool("clear_ul_prb_blocklist", {"reasoning": "operator request"})
             self.current_ul_block = []
@@ -276,6 +373,7 @@ Answer with reasoning in plain text, then a final JSON object:
 
 
 def _kpi_brief(snap: dict) -> dict:
+    """The few KPIs used to judge a change (UE UL SINR/BLER/MCS/throughput, RTWP, floor, interfered ranges)."""
     ues = list((snap.get("ues") or {}).values())
     ue = ues[0] if ues else {}
     prb = snap.get("prb_interference") or {}
@@ -288,6 +386,7 @@ def _kpi_brief(snap: dict) -> dict:
 
 
 def _outcome(before: dict, after: dict) -> dict:
+    """Before/after deltas and a one-line summary ('SINR 13.8->25.6, BLER 41->0, ...'): the proof of mitigation."""
     def d(k):
         a, b = before.get(k), after.get(k)
         return None if a is None or b is None else round(b - a, 2)

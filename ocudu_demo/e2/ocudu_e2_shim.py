@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """E2-like shim between oCUDU and the AgentRAN / NOC agents.
 
+Role in the demo
+----------------
+This process is the single "southbound" door to the gNB. Nothing else in the demo talks to oCUDU directly:
+
+  * the alarm monitor subscribes to its KPM push (`/kpm/subscribe`) and classifies each report into alarms;
+  * the NOC agent's live tools and the AgentRAN agent read snapshots / per-PRB history from its REST API;
+  * the AgentRAN agent's MCP server (mcp_ocudu.py) sends the PRB blocklist through `/control/prb_blocklist`;
+  * the dashboard draws its charts and waterfall from `/kpm/history`.
+
+It turns two raw gNB feeds into "standard-looking" counters:
+  1. per-UE scheduler KPMs (SINR, MCS, BLER, throughput, BSR, PHR, TA) aggregated over a window, and
+  2. a per-PRB Interference-over-Thermal (IoT) view: N+I per PRB minus a learned per-PRB baseline, the list of
+     elevated PRB ranges (what the NOC agent localises and AgentRAN blanks) and how much of the UE's PUSCH sits
+     on them (why SINR/MCS drop).
+
 Plays the role that InfluxDB + dl_metrics_forwarder.py + UL_control_termination.py play for the OAI fork:
 
   telemetry (gNB -> agents)
@@ -41,10 +56,17 @@ import websockets
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-HIST_SECONDS = 900
+HIST_SECONDS = 900  # how much raw history (KPM records and PRB reports) is kept in memory
 
 
 class State:
+    """All in-memory telemetry of the shim plus the analytics that turn it into demo counters.
+
+    Two time-stamped ring buffers (`kpm` for gNB scheduler metrics, `prb` for PHY-tap reports) are filled by the
+    ingestion callbacks; the summary methods aggregate a sliding window of them on demand for every REST call or
+    KPM push. A single module-level instance (`state`) is shared by all endpoints and background tasks.
+    """
+
     def __init__(self, gnb_ws: str, cal_dbm: float):
         self.gnb_ws = gnb_ws
         self.cal_dbm = cal_dbm  # added to the tap's dB values to express them in dBm
@@ -64,12 +86,19 @@ class State:
         self.subscribers = 0
 
     def _trim(self, dq):
+        """Drop entries older than HIST_SECONDS from a (ts, item) deque so memory stays bounded."""
         cutoff = time.time() - HIST_SECONDS
         while dq and dq[0][0] < cutoff:
             dq.popleft()
 
     # ------------------------------------------------------------------ ingestion
     def on_metrics(self, msg: dict):
+        """Ingest one oCUDU JSON metrics message from the remote-control websocket.
+
+        Cell messages are flattened to {"cell": cell_metrics, "ues": [ue, ...]} and appended to the KPM buffer;
+        these are the per-UE counters (SINR, MCS, BLER, ...) the agents use to measure the interference *impact*.
+        Other message kinds (e.g. app/RLC metrics) are only kept as the latest raw copy for /kpm/raw.
+        """
         now = time.time()
         if "cells" in msg:
             self.raw_last["cells"] = msg
@@ -89,6 +118,11 @@ class State:
                     self.raw_last["other"][k] = msg[k]
 
     def on_prb(self, rep: dict):
+        """Ingest one per-PRB report from the prb_interference_tap PHY plugin (every ~500 ms).
+
+        The tap reports relative dB values; adding the calibration offset turns `ni_db`/`ni_max_db`/`rssi_db`
+        into `*_dbm` so everything downstream (IoT, RTWP, the dashboard waterfall) is in dBm per PRB.
+        """
         now = time.time()
         off = self.cal_dbm
         conv = lambda arr: [None if v is None else round(v + off, 2) for v in arr]  # noqa: E731
@@ -102,6 +136,12 @@ class State:
 
     # ------------------------------------------------------------------ analytics
     def capture_baseline(self, window: float = 15.0) -> dict:
+        """Learn the per-PRB "thermal" reference: median N+I of each PRB over the last `window` seconds.
+
+        Called (via POST /baseline/capture) while no jammer is on. srsUE has static spurs on a few PRBs, so a
+        per-PRB reference is needed: IoT = N+I - baseline is then ~0 dB on a clean carrier and only real
+        interference stands out. The baseline is persisted so it survives a shim restart.
+        """
         cutoff = time.time() - window
         reps = [r for t, r in self.prb if t >= cutoff]
         if not reps:
@@ -119,6 +159,7 @@ class State:
         return {"baseline_dbm": base, **self.baseline_meta}
 
     def load_baseline(self, path):
+        """Load a previously captured per-PRB baseline (if the file exists) and remember where to save new ones."""
         self.baseline_file = path
         try:
             with open(path) as f:
@@ -130,6 +171,17 @@ class State:
             pass
 
     def prb_summary(self, window: float, threshold_db: float = 6.0) -> dict | None:
+        """Build the UL-interference counters of the demo from the PRB reports of the last `window` seconds.
+
+        This is the core evidence for the whole interference story:
+          * per-PRB N+I (linear average over the window) and IoT against the learned baseline;
+          * `elevated_prb_ranges`: contiguous [start, stop) PRB runs with IoT > threshold_db. The alarm monitor
+            raises on them, the NOC agent localises with them and AgentRAN turns them into the blocklist;
+          * carrier-level indicators an OSS alarm would use: RTWP, noise floor, mean IoT;
+          * the PUSCH usage map and `ue_on_interfered_pct`: how much of the UE's traffic sits on the interfered
+            PRBs, which explains the SINR/MCS drop and shows the effect of blanking (it falls to ~0 after).
+        Returns None when no PRB report arrived in the window.
+        """
         cutoff = time.time() - window
         reps = [r for t, r in self.prb if t >= cutoff]
         if not reps:
@@ -191,6 +243,12 @@ class State:
         }
 
     def ue_summary(self, window: float) -> dict:
+        """Aggregate the per-UE scheduler KPMs of the last `window` seconds, keyed by RNTI.
+
+        Gauges (SINR, MCS, bitrate, CQI, BSR, TA, PHR) are averaged; BLER is computed from the summed HARQ ok/nok
+        counts. These are the "impact" counters: the jammer lowers UL SINR -> MCS -> throughput, and a successful
+        mitigation brings them back. TA / PHR / DL CQI are the "rule out" counters (not a coverage/UE problem).
+        """
         cutoff = time.time() - window
         recs = [r for t, r in self.kpm if t >= cutoff]
         per_ue: dict[Any, list] = collections.defaultdict(list)
@@ -200,10 +258,12 @@ class State:
         out = {}
         for rnti, rows in per_ue.items():
             def avg(key, rows=rows):
+                # mean of a numeric gauge over this UE's records (None if the gNB never reported it)
                 vals = [x[key] for x in rows if isinstance(x.get(key), (int, float))]
                 return round(statistics.mean(vals), 2) if vals else None
 
             def tot(key, rows=rows):
+                # sum of a per-period counter (e.g. HARQ ok/nok) over this UE's records
                 return sum(x.get(key, 0) or 0 for x in rows if isinstance(x.get(key, 0), (int, float)))
 
             ul_ok, ul_nok = tot("ul_nof_ok"), tot("ul_nof_nok")
@@ -227,6 +287,10 @@ class State:
         return out
 
     def cell_summary(self, window: float) -> dict:
+        """Latest cell-level scheduler health counters (PDCCH/UCI failures, late HARQs, latency, PRACH).
+
+        Used as "rule out" evidence: if these are clean, the KPI drop is not a scheduler/resource problem.
+        """
         cutoff = time.time() - window
         recs = [r["cell"] for t, r in self.kpm if t >= cutoff]
         if not recs:
@@ -238,6 +302,9 @@ class State:
         return {k: last.get(k) for k in keep if k in last}
 
     def history(self, seconds: float) -> dict:
+        """Un-aggregated time series for the dashboard: one row per gNB metrics record (first UE only, the demo
+        has one UE) and one row per PRB report (N+I, IoT, PUSCH usage, RTWP) for the waterfall and KPI charts.
+        """
         cutoff = time.time() - seconds
         kpm = []
         for t, r in self.kpm:
@@ -276,10 +343,16 @@ class State:
         return {"kpm": kpm, "prb": prb}
 
 
-state: State
+state: State  # the one shared instance, created in main()
 
 
 async def ws_command(cmd: dict, timeout: float = 5.0) -> dict:
+    """Send one remote-control command to the gNB over a fresh websocket and return its matching reply.
+
+    This is the only control path into oCUDU: `prb_blocklist_set` / `prb_blocklist_get` (the demo's patch)
+    travel here. Unrelated messages on the socket (e.g. metrics) are skipped until the reply with the same
+    "cmd" arrives.
+    """
     async with websockets.connect(state.gnb_ws, max_size=None, open_timeout=timeout) as ws:
         await ws.send(json.dumps(cmd))
         while True:
@@ -289,6 +362,10 @@ async def ws_command(cmd: dict, timeout: float = 5.0) -> dict:
 
 
 async def metrics_task():
+    """Background task: stay subscribed to the gNB metrics stream and feed every message to State.on_metrics.
+
+    Reconnects every 2 s when the gNB is down or restarts, so the shim can be started before the RAN.
+    """
     while True:
         try:
             async with websockets.connect(state.gnb_ws, max_size=None, open_timeout=5) as ws:
@@ -322,7 +399,10 @@ async def blocklist_refresh_task():
 
 
 class UdpProto(asyncio.DatagramProtocol):
+    """Receiver for the PHY tap's UDP JSON datagrams (per-PRB N+I reports)."""
+
     def datagram_received(self, data, addr):
+        """Parse one datagram and hand `prb_ni` reports to State.on_prb; anything else is ignored."""
         try:
             rep = json.loads(data)
         except json.JSONDecodeError:
@@ -333,6 +413,7 @@ class UdpProto(asyncio.DatagramProtocol):
 
 @contextlib.asynccontextmanager
 async def lifespan(_app):
+    """FastAPI lifespan hook: start the background ingestion (see startup()) when the server comes up."""
     await startup()
     yield
 
@@ -341,6 +422,9 @@ app = FastAPI(title="oCUDU E2-like shim for AgentRAN", lifespan=lifespan)
 
 
 class BlocklistReq(BaseModel):
+    """Body of POST /control/prb_blocklist. `ranges` are [start, stop) CRBs; [] clears the blocklist.
+    `source` / `reason` are only logged, so the control log shows which agent blanked what and why."""
+
     direction: str = "ul"
     ranges: list[list[int]] = []
     cell_index: int = 0
@@ -350,6 +434,8 @@ class BlocklistReq(BaseModel):
 
 @app.get("/health")
 async def health():
+    """Liveness of both gNB feeds (metrics websocket, PHY tap) and the number of KPM subscribers.
+    demo.sh and the dashboard use it to tell whether the RAN telemetry is actually flowing."""
     now = time.time()
     return {
         "gnb_ws": state.gnb_ws,
@@ -363,6 +449,8 @@ async def health():
 
 
 def make_snapshot(window: float, threshold_db: float) -> dict:
+    """One KPM snapshot = cell health + per-UE KPIs + per-PRB interference summary over the same window.
+    This dict is the common data contract read by the alarm monitor, the NOC tools and the AgentRAN agent."""
     return {
         "ts": time.time(),
         "window_s": window,
@@ -374,6 +462,7 @@ def make_snapshot(window: float, threshold_db: float) -> dict:
 
 @app.get("/kpm/snapshot")
 async def snapshot(window: float = 10.0, threshold_db: float = 6.0):
+    """Pull variant of the KPM report (used by the agents' tools on demand)."""
     return make_snapshot(window, threshold_db)
 
 
@@ -411,11 +500,13 @@ async def kpm_subscribe(ws: WebSocket):
 
 @app.get("/kpm/history")
 async def history(seconds: float = 180.0):
+    """Time series for the dashboard charts and PRB waterfall."""
     return state.history(seconds)
 
 
 @app.post("/baseline/capture")
 async def baseline_capture(window: float = 15.0):
+    """Learn the per-PRB IoT baseline now (call on a clean carrier, before the jammer is switched on)."""
     try:
         return state.capture_baseline(window)
     except ValueError as e:
@@ -424,16 +515,19 @@ async def baseline_capture(window: float = 15.0):
 
 @app.get("/baseline")
 def baseline_get():
+    """Current per-PRB baseline and when/how it was captured."""
     return {"baseline_dbm": state.baseline, **state.baseline_meta}
 
 
 @app.get("/kpm/raw")
 async def raw():
+    """Last raw gNB metrics messages, for debugging the field names oCUDU emits."""
     return state.raw_last
 
 
 @app.get("/prb_ni/latest")
 async def prb_latest():
+    """Most recent raw PHY-tap report (dBm per PRB, PUSCH usage)."""
     if not state.prb:
         raise HTTPException(404, "no PRB report yet")
     return state.prb[-1][1]
@@ -441,12 +535,14 @@ async def prb_latest():
 
 @app.get("/prb_ni/history")
 async def prb_history(seconds: float = 60.0):
+    """Raw PHY-tap reports of the last `seconds`; the NOC tools use it for the temporal pattern of the jammer."""
     cutoff = time.time() - seconds
     return [{"t": t, **r} for t, r in state.prb if t >= cutoff]
 
 
 @app.get("/control/blocklist")
 async def get_blocklist(cell_index: int = 0):
+    """Read the blocklist back from the gNB itself (ground truth of what the scheduler is blanking)."""
     try:
         res = (await ws_command({"cmd": "prb_blocklist_get", "cell_index": cell_index})).get("result")
         if cell_index == 0 and isinstance(res, dict):
@@ -458,7 +554,13 @@ async def get_blocklist(cell_index: int = 0):
 
 @app.post("/control/prb_blocklist")
 async def set_blocklist(req: BlocklistReq):
-    cmd = {"cmd": "prb_blocklist_set", "cell_index": req.cell_index, "direction": req.direction,
+    """The mitigation action of the demo: push a UL/DL PRB blocklist to the oCUDU scheduler at runtime.
+
+    Translates the request into the patched `prb_blocklist_set` remote command, records who asked and why in the
+    control log (shown on the dashboard), updates the cached blocklist that goes out in KPM reports, and maps a
+    gNB-side rejection to HTTP 400 so the calling agent sees it as a failed action.
+    """
+    cmd ={"cmd": "prb_blocklist_set", "cell_index": req.cell_index, "direction": req.direction,
            "ranges": req.ranges}
     try:
         resp = await ws_command(cmd)
@@ -478,11 +580,14 @@ async def set_blocklist(req: BlocklistReq):
 
 @app.get("/control/log")
 def control_log():
+    """Audit trail of control actions issued through the shim (last 200)."""
     return state.control_log
 
 
 async def startup():
-    loop = asyncio.get_running_loop()
+    """Start the two gNB feeds: the metrics websocket task, the blocklist refresher, and the UDP listener for the
+    PHY tap (with a 1 MiB receive buffer so bursts of per-PRB reports are not dropped)."""
+    loop =asyncio.get_running_loop()
     asyncio.create_task(metrics_task())
     asyncio.create_task(blocklist_refresh_task())
     host, port = app.state.udp.rsplit(":", 1)
@@ -494,6 +599,7 @@ async def startup():
 
 
 def main():
+    """CLI entry (started by scripts/demo.sh): build the shared State, load the saved baseline, serve the API."""
     global state
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gnb-ws", default="ws://127.0.0.1:8101")

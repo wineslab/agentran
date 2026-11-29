@@ -58,7 +58,7 @@ function eventMessages(ev, prev) {
       return m;
     }
     case 'noc_tool_result': { const b = NOC_TOOL_BACKEND[d.name] || 'noc'; return [{ src: b, dst: 'noc', kind: 'tool', label: `${d.name} → ${short(d.result, 70)}` }]; }
-    case 'noc_handover': return [{ src: 'noc', dst: 'ar', kind: 'act', label: `intent + evidence: ${short(d.parameters || d.config_type || 'mitigate interference', 60)}` }];
+    case 'noc_handover': return [{ src: 'noc', dst: 'ar', kind: 'act', label: `intent + evidence + findings: ${short(d.parameters || d.config_type || 'mitigate interference', 60)}` }];
     case 'noc_end': return [{ src: 'noc', dst: 'op', kind: 'ok', label: `${d.incident} closed · ${d.close_code || 'no close code'}` }];
     case 'noc_error': return [{ src: 'noc', dst: 'op', kind: 'alarm', label: `error ${short(d.error, 60)}` }];
     case 'agent_thinking': return [{ src: 'ar', dst: 'llm', kind: 'llm', label: `prompt · trigger ${d.trigger}` }];

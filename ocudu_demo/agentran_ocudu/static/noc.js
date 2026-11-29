@@ -18,6 +18,8 @@ function nocRender() {
     const inc = s.start.data.incident || {};
     inp += `<div class="sec"><div class="st">Incident (built from the live alarm)</div><table class="kv">${Object.entries(inc).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></div>`;
     inp += `<div class="sec"><div class="st">Model</div><span class="chip">${esc(s.start.data.model)}</span> <span class="via">recipe ${esc(s.start.data.recipe)}</span></div>`;
+    const caps = s.start.data.capabilities;
+    if (caps) inp += `<div class="sec"><div class="st">RAN controller capabilities (discovered from ${esc(caps.controller)})</div>${caps.actions.map(x => `<span class="chip ar">${esc(x.config_type)}</span> `).join('')}${det('caps', 'Published descriptor (becomes the apply_configuration enum and description)', preBlock(JSON.stringify(caps, null, 1)))}</div>`;
     inp += `<div class="sec"><div class="st">Prompts sent to the LLM</div>` +
       det('sys', 'System prompt (recipe DEFAULT_SYSTEM + summary request)', preBlock(s.start.data.system)) +
       det('usr', 'User prompt (recipe prompt_incident.yaml: incident fields + SOP)', preBlock(s.start.data.user)) + `</div>`;
@@ -59,6 +61,7 @@ function nocRender() {
           const dec = s.ar.find(a => a.t >= e.t) || APP.events.find(a => a.type === 'agent_decision' && a.data.trigger === 'noc' && a.t >= e.t);
           const th = APP.events.find(a => a.type === 'agent_thinking' && a.data.trigger === 'noc' && a.t >= e.t && a.t < e.t + 30);
           if (th?.data?.evidence) st += `<div class="via" style="margin-top:6px">Evidence handed over with the intent:</div><pre>${esc(JSON.stringify(th.data.evidence, null, 1))}</pre>`;
+          if (th?.data?.findings?.length) st += `<div class="via" style="margin-top:6px">Investigation handed over: ${th.data.findings.map(f => `<span class="chip">${esc(f.step + ' ' + f.tool)}</span>`).join(' ')} (PRB positions withheld)</div>`;
           if (dec) st += `<div style="margin-top:6px">→ <a href="#/agentran">AgentRAN</a> decided <span class="chip ar">${esc(dec.data.decision?.action)} ${esc(rangesTxt(dec.data.applied_ranges))}</span> in ${dec.data.llm_seconds} s: ${esc(dec.data.decision?.reasoning || '')}</div>`;
         }
         st += `</div>`;

@@ -90,6 +90,117 @@ Alarm types in the catalogue today:
 
 To add an alarm type, add its rule, SOP and counters to the YAML and add a test case. No code change is needed unless it needs a new feature in `catalogue.features()`.
 
+## The NOC agent's 17 tools
+
+The tool **schemas** are the recipe's own (`prompts/prompt_incident.yaml`). The **answers** are implemented in this demo, in `LiveTools` in `agentran_ocudu/noc_live.py`, with one method `t_<tool>` per tool. A call goes this path:
+
+1. `recipe_tools(capabilities)` loads the schemas. It builds `apply_configuration`'s `config_type` enum and description from the RAN controller's capabilities, which are discovered per incident (below). It also adds a free-text `parameters` argument.
+2. `run_noc_session()` sends them to Nemotron.
+3. `LiveTools.call()` dispatches each tool call to `t_<tool>`.
+4. `demo_server.py` creates `LiveTools` with the alarm monitor, the AgentRAN agent and the dashboard event bus.
+
+No tool answer is written by an LLM. Only `apply_configuration` triggers LLM reasoning, and it is AgentRAN's.
+
+### How a tool call gets from the LLM to `noc_live.py`
+
+The LLM never runs a tool. It only writes text naming a tool and its arguments. vLLM turns that text into a structured call and returns it in the HTTP response. Our code then runs the function. vLLM never sees `noc_live.py`, only the JSON schemas.
+
+```
+ demo_server.py (our Python process)                     vLLM (container edge_llm, :8000)
+ run_noc_session()
+   llm.chat(messages, tools)   ── POST /v1/chat/completions ──►  model writes
+                                                                 <tool_call><function=query_alarm>...
+                                                                 tool-call parser -> JSON
+                               ◄── response ──────────────────  {"tool_calls":[{"name":"query_alarm",
+                                                                   "arguments":"{...}"}]}
+   LiveTools.call("query_alarm", args)        the connector
+     getattr(self, "t_query_alarm")           name string -> Python method
+     await t_query_alarm(**args)              runs here (alarm monitor, shim, catalogue)
+   messages.append({"role": "tool", ...})
+   llm.chat(messages, tools)   ── next request, whole conversation ──►  ...
+```
+
+1. **The model sees schemas, not code.** Every request (`llm.chat()` in `llm.py`) sends the system prompt, the user prompt with the incident and the SOP text, and `tools=[…]`, the 17 JSON schemas. Nemotron's chat template renders the schemas into the prompt. The SOP's "Tools Used: query_alarm()" lines are plain text. The model links them to the schemas **by name only**, so an SOP tool with no schema can't be called.
+2. **The model writes a call and stops.** It writes a block such as `<tool_call><function=query_alarm><parameter=site_or_element_id>gNB-OCUDU-01</parameter></function></tool_call>`, then stops generating.
+3. **vLLM parses it.** It runs with `--enable-auto-tool-choice --tool-call-parser qwen3_coder` (`scripts/llm.sh`) and returns `tool_calls` with `finish_reason: "tool_calls"`. The `nano_v3` reasoning parser moves the `<think>` text into its own field, which the dashboard shows as the agent's thinking. If the parser misses a call written as text, `core.fallback_tool_calls()` recovers it.
+4. **Our loop runs it.** `run_noc_session()` passes each call to `LiveTools.call()`. That maps the name to a method by naming convention: tool `X` → method `t_X`. A name with no method gets "Unknown tool X." The result is appended as a `tool` message, and the next request carries the whole conversation. The model reads the answer and picks the next SOP step, or writes the final summary with a close code.
+
+The name is the only link between the schemas and the code. Schemas come from the recipe (`recipe_tools()`), and implementations are the `t_*` methods. Changing one does not change the other.
+
+Agent frameworks (OpenAI Agents SDK, LangChain, the Anthropic tool runner) keep a `{name: function}` registry and run this same loop for you. It is hand-written here because the schemas come from the recipe. The recipe's own evaluation maps the same names to replay mocks (`scripts/tools.py`), and `LiveTools` is a live replacement behind the same names. AgentRAN does it differently:
+
+* **Its decision** is a JSON block that `llm.last_json_object()` extracts. It does not use native tool calls.
+* **Its tools** live in a separate MCP server process (`mcp_ocudu.py`, over stdio), so the name-to-function mapping happens inside that server.
+
+`tool_choice="auto"` lets the model choose freely between calling a tool and answering. The API can also force or restrict the tool per turn. That is the hook a step-enforcing SOP state machine would use.
+
+| Group | Tool | Answer |
+|---|---|---|
+| **Live + another agent's reasoning** | `apply_configuration` | Hand-over to AgentRAN (see below). It returns the executed blocklist, AgentRAN's reasoning, guardrail notes and the KPIs 8 s after the change |
+| **Live** | `query_alarm` | Alarm monitor: active alarms, problem code, probable causes, rule evidence |
+| | `query_performance` | `catalogue.correlate()`, role *impact* (plus *confirm* if the question is about interference) |
+| | `verify_recovery` | New shim snapshot vs the healthy baseline, blocklist, alarm state, SERVICE RESTORED / NOT RECOVERED |
+| | `inspect_logs` | Last `[W]`/`[E]` lines of the real `gnb.log` |
+| | `create_trouble_ticket` | Real side effect: `state/tickets.jsonl` and a dashboard event |
+| **Fixed text + live counters** | `query_rf_status` | Fixed RF-chain health, plus roles *confirm*, *localise* and *mitigation*. This is where the PRBs are localised |
+| | `query_resource_health` | Fixed neighbour/interface text, plus live scheduler health and role *rule out* |
+| | `run_diagnostics` | Fixed config audit, plus the live UL blocklist from the gNB |
+| **Fixed** | `query_external_factors` | No maintenance, weather or outages |
+| | `query_topology` | Single cell, no neighbours on the carrier |
+| | `query_power_system`, `query_container_status`, `verify_signaling_path`, `test_connectivity` | All healthy |
+| | `orchestrate_workload` | Not applicable (bare-metal gNB) |
+| | `execute_remote_action` | Always denied: the only write path is `apply_configuration` → AgentRAN |
+
+Live sources: the E2-like shim (`/kpm/snapshot`, `/health`, `/control/blocklist`), `catalogue.correlate()` and the alarm monitor.
+
+The fixed answers are always "healthy". They let the agent rule causes out as the SOP asks, but they can never point it to another root cause. `query_external_factors` and `query_topology` also steer it towards an external interferer.
+
+### The hand-over message (NOC → AgentRAN)
+
+The SOP's step 5 only says "apply interference mitigation" with `apply_configuration()`. The recipe leaves `config_type` as free text, so the model used to invent changes nothing could execute, such as "UL power offset −3 dB".
+
+**Capability discovery.** AgentRAN publishes what it can do, and the NOC builds its options from that. This works like an O-RAN A1 policy type, or the RAN function definitions an E2 node announces at setup:
+
+* **The descriptor.** `PRBInterferenceAgent.capabilities()` in `interference_agent.py` lists each action with:
+  * its effect, and what the requester provides;
+  * its constraints, such as at most 40 % of the PRBs;
+  * when it is suited and when not, for example not for a wideband noise rise or an RX path fault;
+  * how it is supervised afterwards.
+
+  It is also served at `GET /api/agentran/capabilities`.
+* **Per-incident discovery.** At the start of each incident, `run_noc_session()` fetches the descriptor (`LiveTools.capabilities()`). Its actions become the `config_type` enum and the tool description. The NOC page shows the descriptor.
+* **Validation.** vLLM does not enforce the enum, so `t_apply_configuration` checks each request against the descriptor. Anything else is answered with "not supported … Nothing was applied" and the capability list. The model can then take another SOP branch.
+* **Today's only action** is `ul_prb_blanking`. When the diagnosis does not fit it, the NOC has to recognise that and escalate. The RAN-004 SOP's "adjust receive path gain" step is such a case: the expected result is a ticket, not a blanking.
+* **`parameters`** is free text for *why* and *what was observed*. There is no PRB-range argument.
+
+**Who picks the PRBs.** The NOC decides *that* UL PRB blanking is the mitigation and *why*. AgentRAN decides *which* PRBs:
+
+* It takes its own per-PRB snapshot at decision time, so it does not act on the NOC's older reading.
+* It applies the guardrails: maximum blocked fraction, and keeping a contiguous segment free for PUSCH.
+* It owns the closed loop that later shrinks or releases the blocklist. A range fixed by the NOC would go stale.
+
+No PRB positions reach AgentRAN from the NOC side. This is the usual split between an operations layer that sets intent and a near-real-time controller that picks the parameters.
+
+AgentRAN receives four parts, all placed in its decision prompt (`interference_agent._prompt`). All four pass through `withhold_prb_positions()` in `noc_live.py`, which replaces PRB numbers with `<withheld>` and drops per-PRB profile lines. It keeps levels, widths, temporal patterns and KPIs:
+
+| Part | Written by | Content |
+|---|---|---|
+| Intent | Fixed text, set in SharedState | "Mitigate the uplink interference reported by the NOC: keep PUSCH off interfered PRBs while maximising usable uplink capacity, and release PRBs once the interference is gone." |
+| Request | The NOC LLM's own words | `NOC request on <element_id>: <config_type>. <parameters>` |
+| Evidence | Code, from `catalogue.correlate()` | `{alarm, alarm_type, temporal_pattern, ue_on_interfered_pct, verdict}` |
+| Findings | The NOC's investigation | Every tool call of this incident before the hand-over, in order, with its arguments and answer (`LiveTools.steps`, `_findings()`). Examples: alarm evidence, RF chain healthy, no neighbours, no external factors, impact counters. Each answer is capped at 1500 characters |
+
+The NOC's study is therefore not wasted. AgentRAN uses it for the *why*: root cause, causes ruled out, persistence and impact. It localises the interfered PRBs from its own live counters and decides which to blank, or keeps the configuration. The AgentRAN page shows the handed-over findings under *NOC investigation handed over*. Afterwards it stays in closed loop, so it releases the PRBs when the interference goes away.
+
+Example from a recorded run made before the enum (`state/noc_runs/INC-LIVE-00002_20261128-201040.json`). The power and MCS values in it were made up by the model. With the enum, `config_type="interference_mitigation"` would now be rejected:
+
+```
+NOC calls:  apply_configuration(element_id="gNB-OCUDU-01", config_type="interference_mitigation",
+              parameters="UL transmit power offset -3 dB; MCS target adjustment to 12;
+                          enable PRB avoidance for interfered range 20-35")
+AgentRAN:   UL PRB blocklist set to [[20, 34]]   (power and MCS settings reported as NOT applied)
+```
+
 ## Running it
 
 Prerequisites (already set up on this machine): the oCUDU build above, `~/srsRAN_4G/build` (srsUE), Docker, the venv `~/.venvs/agentran-demo`, and the Nemotron model under `~/LLMModelsHW/ai_models/hub`. No sudo is needed: srsUE runs in a privileged container.
