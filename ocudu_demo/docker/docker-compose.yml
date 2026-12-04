@@ -1,0 +1,64 @@
+# AgentRAN x oCUDU demo: 5G core (Open5GS), UL traffic sink and srsUE.
+# The gNB, interferer, E2 shim, agents and dashboard run on the host (see ../scripts/).
+name: agentran-ocudu
+
+services:
+  5gc:
+    container_name: agentran_5gc
+    image: agentran/open5gs:v2.7.6
+    build:
+      context: ${OCUDU_DIR:-/home/coepeai/agentran_demo/ocudu}/docker/open5gs
+      target: open5gs
+      args:
+        OS_VERSION: "22.04"
+        OPEN5GS_VERSION: "v2.7.6"
+    env_file: ../configs/open5gs.env
+    privileged: true
+    command: 5gc -c open5gs-5gc.yml
+    volumes:
+      - ../configs/open5gs-5gc.yml:/open5gs/open5gs-5gc.yml.in:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.20 7777"]
+      interval: 3s
+      timeout: 1s
+      retries: 60
+    networks:
+      ran:
+        ipv4_address: 10.63.1.2
+
+  # iperf3 server living in the core's network namespace (reachable from the UE at 10.45.0.1).
+  traffic-sink:
+    container_name: agentran_traffic_sink
+    image: agentran/ue-runtime:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.ue
+    network_mode: "service:5gc"
+    depends_on:
+      5gc:
+        condition: service_healthy
+    entrypoint: ["iperf3", "-s", "-p", "5201"]
+
+  ue:
+    container_name: agentran_ue
+    image: agentran/ue-runtime:latest
+    network_mode: host
+    privileged: true
+    environment:
+      SRSRAN_BUILD: ${SRSRAN_BUILD:-/home/coepeai/srsRAN_4G/build}
+    volumes:
+      - ${SRSRAN_BUILD:-/home/coepeai/srsRAN_4G/build}:${SRSRAN_BUILD:-/home/coepeai/srsRAN_4G/build}:ro
+      - ../configs:/configs:ro
+      - ${DEMO_LOGS:-/home/coepeai/agentran_demo/logs}:/logs
+      # srsRAN caches FFTW plans (~/.srsran_fftwisdom); keep them so later starts are fast.
+      - ${DEMO_STATE:-/home/coepeai/agentran_demo/state}/ue_home:/root
+    entrypoint: ["/ue_entrypoint.sh"]
+    profiles: ["ue"]
+
+networks:
+  ran:
+    name: agentran_ran
+    ipam:
+      config:
+        - subnet: 10.63.1.0/24
+          gateway: 10.63.1.1

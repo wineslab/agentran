@@ -1,0 +1,79 @@
+# AgentRAN x oCUDU x NOC-reasoning demo gNB.
+# Single cell, FDD band 3, 20 MHz (106 PRB), 15 kHz SCS, SISO, ZMQ radio.
+#   DL : gNB tx tcp://127.0.0.1:4000  ->  srsUE rx
+#   UL : srsUE tx tcp://127.0.0.1:4001 -> interferer broker -> tcp://127.0.0.1:4101 -> gNB rx
+# The broker (interference/zmq_interferer.py) adds a thermal noise floor and optional narrowband interference.
+
+cu_cp:
+  amf:
+    addrs: 10.63.1.2          # open5gs container in the agentran_ran docker network
+    port: 38412
+    bind_addrs: 10.63.1.1     # docker bridge gateway (host side)
+    supported_tracking_areas:
+      - tac: 7
+        plmn_list:
+          - plmn: "00101"
+            tai_slice_support_list:
+              - sst: 1
+
+cell_cfg:
+  dl_arfcn: 368640
+  band: 3
+  channel_bandwidth_MHz: 20
+  common_scs: 15
+  plmn: "00101"
+  tac: 7
+  pci: 1
+  nof_antennas_dl: 1
+  nof_antennas_ul: 1
+  prach:
+    prach_config_index: 0
+    prach_root_sequence_index: 1
+    zero_correlation_zone: 0
+    fixed_msg3_mcs: 0
+    max_msg3_harq_retx: 4
+    total_nof_ra_preambles: 64
+    nof_cb_preambles_per_ssb: 64
+    ra_resp_window: 10
+  pusch:
+    mcs_table: qam64
+    p0_nominal_with_grant: -76
+    olla_snr_inc_step: 0.001
+    olla_target_bler: 0.01
+    target_sinr: 10
+
+ru_sdr:
+  device_driver: zmq
+  srate: 23.04
+  device_args: tx_port=tcp://127.0.0.1:4000,rx_port=tcp://127.0.0.1:4101,base_srate=23.04e6
+  tx_gain: 0
+  rx_gain: 0
+  otw_format: default
+  expert_cfg:
+    tx_mode: continuous
+
+expert_phy:
+  enable_phy_tap: true
+  # Per-PRB UL noise+interference counter (plugins/prb_interference_tap). cal_db maps dBFS to the dBm scale shown
+  # in the demo (clean floor around -118 dBm/PRB).
+  phy_tap_arguments: "udp=127.0.0.1:55555,period_ms=500,cal_db=0,guard=2"
+
+remote_control:
+  enabled: true
+  bind_addr: 127.0.0.1
+  port: 8101
+
+metrics:
+  enable_json: true
+  enable_log: false
+  periodicity:
+    du_report_period: 1000
+  layers:
+    enable_sched: true
+
+log:
+  filename: /home/coepeai/agentran_demo/logs/gnb.log
+  all_level: warning
+
+pcap:
+  mac_enable: false

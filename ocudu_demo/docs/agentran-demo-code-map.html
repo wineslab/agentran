@@ -1,0 +1,947 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AgentRAN Demo Code Map</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column (~68ch) with full-width "bench" panels for the explorers; same family as explainer 08 (the interference loop). */
+:root {
+  --bg: #eef1f4; --panel: #ffffff; --ink: #13202c; --ink-2: #475665; --ink-3: #758392; --rule: #d3dae1; --soft: #e5ebf1;
+  --radio: #2f6fd6;   /* gNB / radio plane */
+  --meas: #0f8f9e;    /* counters, shim */
+  --alarm: #d0453b;   /* interference, alarms */
+  --noc: #c27a05;     /* NOC reasoning agent */
+  --ar: #7a4fd0;      /* AgentRAN + MCP */
+  --llm: #c03c8c;     /* Nemotron */
+  --ok: #2f8a4a;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f151b; --panel: #161f28; --ink: #e6ecf1; --ink-2: #aebbc7; --ink-3: #7f8d9b; --rule: #2a3845; --soft: #1d2a36;
+    --radio: #5b93f0; --meas: #2bb4c3; --alarm: #f0675c; --noc: #e6a02a; --ar: #a283ef; --llm: #e46bb0; --ok: #4fbf6c; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f151b; --panel: #161f28; --ink: #e6ecf1; --ink-2: #aebbc7; --ink-3: #7f8d9b; --rule: #2a3845; --soft: #1d2a36;
+  --radio: #5b93f0; --meas: #2bb4c3; --alarm: #f0675c; --noc: #e6a02a; --ar: #a283ef; --llm: #e46bb0; --ok: #4fbf6c; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 16px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 40px 80px; }
+main { max-width: 940px; margin: 0 auto; display: grid; gap: 30px; }
+.prose { max-width: 68ch; }
+h1, h2 { font-family: var(--display); font-weight: 600; text-wrap: balance; line-height: 1.12; margin: 0; }
+h1 { font-size: clamp(2.1rem, 5.4vw, 3rem); letter-spacing: -0.01em; }
+h2 { font-size: 1.7rem; margin-top: 14px; }
+h3 { font-size: 1rem; margin: 0 0 4px; font-weight: 600; }
+p { margin: 0 0 0.8em; }
+ul, ol { margin: 0 0 0.8em; padding-left: 1.3em; }
+li { margin: 2px 0; }
+.kicker { font: 500 0.75rem/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 12px; }
+.lead { font-size: 1.12rem; color: var(--ink-2); }
+section { display: grid; gap: 14px; }
+main > *, section > *, .bench > * { min-width: 0; }
+.step { font: 500 0.78rem/1 var(--mono); color: var(--radio); letter-spacing: 0.08em; }
+.math { font-family: var(--mono); font-size: 0.9rem; background: var(--soft); padding: 10px 14px; border-radius: 6px; overflow-x: auto; white-space: pre; line-height: 1.55; }
+code, .num { font-family: var(--mono); font-size: 0.9em; }
+.num { font-variant-numeric: tabular-nums; }
+.bench { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 18px; display: grid; gap: 14px; min-width: 0; }
+.bench svg { width: 100%; height: auto; display: block; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
+.controls label { display: flex; align-items: center; gap: 10px; font-size: 0.88rem; color: var(--ink-2); flex: 1 1 220px; }
+.controls input[type=range] { flex: 1; accent-color: var(--radio); min-width: 100px; }
+.controls output { font-family: var(--mono); color: var(--ink); min-width: 3.5em; font-variant-numeric: tabular-nums; }
+.readouts { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 0.86rem; color: var(--ink-2); }
+.readouts b { font-family: var(--mono); font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
+.cap { font-size: 0.84rem; color: var(--ink-3); }
+.callout { border-left: 3px solid var(--noc); padding: 4px 0 4px 14px; color: var(--ink-2); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.two > * { min-width: 0; }
+.card { border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; background: var(--panel); }
+.card p:last-child, .card ul:last-child { margin-bottom: 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+td.r, th.r { text-align: right; white-space: nowrap; }
+th { font-weight: 600; color: var(--ink-2); }
+.scroll { overflow-x: auto; }
+svg text { fill: var(--ink-2); font-family: var(--mono); font-size: 11px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.8rem; color: var(--ink-2); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+button { font: 500 0.85rem var(--body); color: var(--ink); background: var(--soft); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--ink-3); }
+button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--radio); outline-offset: 2px; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; flex-wrap: wrap; }
+.seg button { border: 0; border-radius: 0; background: transparent; color: var(--ink-2); }
+.seg button[aria-pressed="true"] { background: var(--radio); color: #fff; }
+.verdict { font-family: var(--mono); font-size: 0.84rem; padding: 2px 8px; border-radius: 4px; background: var(--soft); color: var(--ink); }
+.series { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.85rem; }
+.series a { color: var(--radio); }
+.tag { display: inline-block; font: 500 0.72rem/1.5 var(--mono); padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; }
+/* architecture map */
+.node { cursor: pointer; }
+.node rect { stroke-width: 1.5; }
+.node.sel rect { stroke-width: 3; }
+.node text.t { font-family: var(--body); font-size: 12.5px; font-weight: 600; fill: var(--ink); }
+.node text.s { font-size: 10px; fill: var(--ink-3); }
+.edge { fill: none; stroke-width: 1.6; opacity: .55; }
+.edge.on { opacity: 1; stroke-width: 2.6; }
+.elabel { font-size: 9.5px; fill: var(--ink-3); }
+.plane { font: 600 10px var(--mono); letter-spacing: .1em; fill: var(--ink-3); }
+.detail { display: grid; gap: 6px; font-size: 0.9rem; }
+.detail .file { font-family: var(--mono); font-size: 0.82rem; color: var(--ink-3); }
+/* sequence player */
+.seqbox { overflow-x: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg); }
+.seqbox svg { min-width: 760px; }
+.msg { cursor: pointer; }
+.msg .hit { fill: transparent; }
+.msg:hover .hit { fill: var(--soft); }
+.msg.cur .hit { fill: var(--soft); }
+.msg.future { opacity: .38; }
+.msg text { font-size: 10.5px; }
+.payload { font: 0.8rem/1.5 var(--mono); background: var(--soft); border-radius: 6px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; color: var(--ink); }
+.stephead { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+.stephead .when { font: 500 0.85rem var(--mono); color: var(--ink-3); }
+.stephead h3 { font-size: 1.05rem; margin: 0; }
+.phase { display: flex; flex-wrap: wrap; gap: 6px; }
+.phase button { font-size: 0.78rem; padding: 4px 9px; }
+.phase button[aria-current="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+/* RE grid */
+.re { stroke: var(--panel); stroke-width: 1; }
+@media (max-width: 520px) { h2 { font-size: 1.45rem; } .bench { padding: 14px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+/* code-map additions */
+:root { --ui: #5d6b79; --new: #2f8a4a; --patch: #c27a05; --reuse: #2f6fd6; --ext: #758392; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --ui: #9aa8b5; --new: #4fbf6c; --patch: #e6a02a; --reuse: #5b93f0; --ext: #7f8d9b; } }
+:root[data-theme="dark"] { --ui: #9aa8b5; --new: #4fbf6c; --patch: #e6a02a; --reuse: #5b93f0; --ext: #7f8d9b; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips button { font-size: 0.8rem; padding: 4px 10px; }
+.chips button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.org { display: inline-block; font: 500 0.7rem/1.6 var(--mono); padding: 0 7px; border-radius: 4px; color: var(--panel); white-space: nowrap; }
+.org.new { background: var(--new); } .org.patch { background: var(--patch); } .org.reuse { background: var(--reuse); } .org.ext { background: var(--ext); }
+tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--soft); } tr.pick.sel td { background: var(--soft); }
+td.path, .path { font-family: var(--mono); font-size: 0.8rem; color: var(--ink-2); word-break: break-word; }
+.mods { display: grid; grid-template-columns: minmax(170px, 230px) 1fr; gap: 16px; }
+@media (max-width: 680px) { .mods { grid-template-columns: 1fr; } }
+.mods > * { min-width: 0; }
+.modlist { display: grid; gap: 10px; align-content: start; }
+.modlist .grp { font: 600 0.7rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); margin-top: 4px; }
+.modlist button { text-align: left; display: block; width: 100%; font-family: var(--mono); font-size: 0.78rem; padding: 5px 9px; border-left: 3px solid var(--lane, var(--rule)); }
+.modlist button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.modlist .col { display: grid; gap: 4px; }
+.fn td:first-child { min-width: 150px; max-width: 250px; }
+.fn td:last-child { min-width: 120px; }
+.fn code { font-size: 0.8rem; }
+.lane { display: inline-block; font: 500 0.7rem/1.6 var(--mono); padding: 0 6px; border-radius: 4px; border: 1px solid var(--lc); color: var(--lc); white-space: nowrap; }
+.trace { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; counter-reset: st; }
+.trace li { display: grid; grid-template-columns: 2.2em 104px 1fr; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 6px; cursor: pointer; margin: 0; }
+.trace li::before { counter-increment: st; content: counter(st); font: 500 0.78rem var(--mono); color: var(--ink-3); text-align: right; }
+.trace li:hover { background: var(--soft); }
+.trace li.cur { background: var(--soft); outline: 1px solid var(--rule); }
+.trace li .w { font-family: var(--mono); font-size: 0.8rem; color: var(--ink); word-break: break-word; }
+.trace li .x { grid-column: 3; font-size: 0.88rem; color: var(--ink-2); display: none; }
+.trace li.cur .x { display: block; }
+@media (max-width: 560px) { .trace li { grid-template-columns: 1.6em 1fr; } .trace li .lane { grid-column: 2; justify-self: start; } .trace li .w, .trace li .x { grid-column: 2; } }
+.strip { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 1px; }
+.strip div { height: 26px; cursor: pointer; background: var(--soft); }
+.strip div.m { background: var(--alarm); opacity: .55; }
+.strip.st div { height: 14px; cursor: default; }
+.strip.st .pending { background: var(--noc); opacity: .7; }
+.strip.st .active { background: var(--alarm); }
+.strip.st .clearing { background: var(--alarm); opacity: .4; }
+.strip.st .idle { background: var(--soft); }
+.axis { display: flex; justify-content: space-between; font: 0.72rem var(--mono); color: var(--ink-3); }
+textarea { width: 100%; font: 0.82rem/1.5 var(--mono); color: var(--ink); background: var(--soft); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; resize: vertical; }
+input[type=text] { font: 0.82rem var(--mono); color: var(--ink); background: var(--soft); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 8px; min-width: 0; }
+details { border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); padding: 10px 14px; }
+details + details { margin-top: 8px; }
+summary { cursor: pointer; font-weight: 600; }
+details[open] summary { margin-bottom: 8px; }
+.proc rect { stroke-width: 1.5; }
+.proc.sel rect.box { stroke-width: 3; }
+.proc { cursor: pointer; }
+.proc text.t { font-family: var(--body); font-size: 12.5px; font-weight: 600; fill: var(--ink); }
+.proc text.s { font-size: 10px; fill: var(--ink-3); }
+.proc text.m { font-size: 10px; fill: var(--ink-2); }
+pre.code { font: 0.8rem/1.5 var(--mono); background: var(--soft); border-radius: 6px; padding: 10px 12px; overflow-x: auto; margin: 0; color: var(--ink); }
+.k { color: var(--ink-3); }
+.two > label { align-content: start; }
+code { overflow-wrap: anywhere; }
+pre.code, .payload { overflow-wrap: normal; }
+</style>
+</head><body>
+
+<main>
+<header class="prose">
+  <div class="kicker">NOC Reasoning Agent · Explainer 09 · for maintainers</div>
+  <h1>The code behind the interference loop</h1>
+  <p class="lead">A map of the <code>ocudu_demo/</code> code for colleagues who will change it. It covers what is new, what is reused from oCUDU, AgentRAN and the NOC recipe, which process runs what, the main functions, the call paths of one incident, the logic that decides things, and how to extend each part safely.</p>
+  <div class="series" id="series"><span>Related: <a href="agentran-interference-loop.html">08 · The interference loop (how it works)</a> · <a href="../README.md">ocudu_demo/README.md</a></span></div>
+</header>
+
+<section class="prose">
+  <div class="step">AT A GLANCE</div>
+  <h2>What the branch adds</h2>
+  <p>Branch <code>ocudu-noc-demo</code> adds 44 files and 6,770 lines, all under <code>ocudu_demo/</code>. Nothing else in the AgentRAN repository changes. The oCUDU changes live in a patch file. They are applied to a separate clone at <code>~/agentran_demo/ocudu</code> (upstream commit <code>ea1f0fe</code>), so the existing oCUDU trees stay untouched.</p>
+</section>
+<div class="bench">
+  <div class="scroll"><table>
+    <thead><tr><th>Area</th><th>Where</th><th class="r">Lines</th><th>Language</th></tr></thead>
+    <tbody>
+      <tr><td>oCUDU patch: PRB blocklist, 2 remote commands, PHY-tap counter</td><td class="path">ocudu_patches/0001-…patch</td><td class="r">649 added</td><td>C++</td></tr>
+      <tr><td>Agents, monitor, orchestrator</td><td class="path">agentran_ocudu/*.py</td><td class="r">1,249</td><td>Python</td></tr>
+      <tr><td>Counter catalogue: logic, MCP server, tests</td><td class="path">telemetry/*.py</td><td class="r">509</td><td>Python</td></tr>
+      <tr><td>Counter catalogue: the knowledge</td><td class="path">telemetry/catalogue.yaml</td><td class="r">307</td><td>YAML</td></tr>
+      <tr><td>E2-like shim</td><td class="path">e2/ocudu_e2_shim.py</td><td class="r">514</td><td>Python</td></tr>
+      <tr><td>UL channel emulator</td><td class="path">interference/zmq_interferer.py</td><td class="r">267</td><td>Python</td></tr>
+      <tr><td>Dashboard</td><td class="path">agentran_ocudu/static/</td><td class="r">1,228</td><td>JS, HTML, CSS</td></tr>
+      <tr><td>Launch scripts, scenario, configs, Docker</td><td class="path">scripts/, configs/, docker/</td><td class="r">835</td><td>bash, YAML</td></tr>
+    </tbody>
+  </table></div>
+  <div class="cap">Counted with <code>wc -l</code> on the branch at commit 55c45f2 (2026-11-29). The catalogue tests pass: <code>python -m telemetry.test_catalogue</code> → 10 passed.</div>
+</div>
+
+<section>
+  <div class="prose">
+    <div class="step">STEP 1 · ORIGIN</div>
+    <h2>What is new, what is changed, what is reused</h2>
+    <p>Four kinds of code meet in this demo. <span class="org new">new</span> code was written for the demo. <span class="org patch">patched</span> code is upstream oCUDU with small edits. <span class="org reuse">reused</span> code is called as-is from oCUDU, AgentRAN or the NeMo-Skills NOC recipe. <span class="org ext">external</span> code is third-party software. Filter the list, then click a row to see exactly which functions or interfaces the demo relies on.</p>
+  </div>
+  <div class="bench">
+    <div class="controls"><div class="chips" id="oFilter"></div></div>
+    <div class="scroll"><table id="oTable"></table></div>
+    <div class="card detail" id="oDetail"></div>
+  </div>
+</section>
+
+<section>
+  <div class="prose">
+    <div class="step">STEP 2 · RUNTIME</div>
+    <h2>Seven processes on one machine</h2>
+    <p>When you debug, first find which process the code runs in. The demo runs as separate processes that talk over websockets, REST, UDP and ZMQ. The demo server holds most of the logic in one asyncio event loop: the alarm monitor, the NOC sessions and the AgentRAN agent, with the MCP server as a child process on stdio. Click a process to see its modules, ports, logs and how it is started.</p>
+  </div>
+  <div class="bench">
+    <svg id="procs" viewBox="0 0 960 470" role="img" aria-label="Processes of the demo and how they connect"></svg>
+    <div class="cap">Arrows point from the sender of a request or stream to its receiver. The browser reaches only the demo server, and the demo server reaches the gNB only through the shim.</div>
+    <div class="card detail" id="pDetail"></div>
+  </div>
+</section>
+
+<section>
+  <div class="prose">
+    <div class="step">STEP 3 · MODULES</div>
+    <h2>Every module and its main functions</h2>
+    <p>Each module has one job. Pick a module to see its functions with line numbers, what each one does, and who calls it. Line numbers refer to the branch at 55c45f2. C++ line numbers refer to the patched clone <code>~/agentran_demo/ocudu</code>.</p>
+  </div>
+  <div class="bench mods">
+    <div class="modlist" id="mList"></div>
+    <div id="mDetail" class="detail" style="min-width:0"></div>
+  </div>
+</section>
+
+<section>
+  <div class="prose">
+    <div class="step">STEP 4 · CALL PATHS</div>
+    <h2>One incident, function by function</h2>
+    <p>The demo has four main call paths. Together they make up one full incident: counters become an alarm, the NOC agent diagnoses it, AgentRAN changes the scheduler, and the closed loop later releases the PRBs. Step through a path with the buttons or click a step. Each step names the function, the file and line, and the data it passes on.</p>
+  </div>
+  <div class="bench">
+    <div class="controls" style="justify-content:space-between">
+      <span class="phase" id="tTabs"></span>
+      <span class="chips"><button type="button" id="tPrev">◀ Previous</button><button type="button" id="tNext">Next ▶</button></span>
+    </div>
+    <div class="cap" id="tIntro"></div>
+    <ol class="trace" id="tList"></ol>
+  </div>
+</section>
+
+<section>
+  <div class="prose">
+    <div class="step">STEP 5 · THE LOGIC THAT DECIDES</div>
+    <h2>Five pieces of logic worth knowing</h2>
+    <p>Most of the code moves data from one place to another. Five places make decisions, and these are the ones to understand before you change behaviour. The first two below run the same algorithm as the Python code, ported line by line.</p>
+    <h3 style="margin-top:10px">5a · Alarm lifecycle (alarm_monitor.on_report)</h3>
+    <p>Every pushed KPM report is checked against each alarm type's rule. A match only becomes an alarm after it has held for <code>raise_after_s</code>. One report that does not match resets the pending timer. An active alarm clears after its rule has failed for more than <code>clear_after_s</code>, and a single matching report in between restarts that clear timer. Click the seconds to change when the rule matches.</p>
+  </div>
+  <div class="bench">
+    <div class="controls">
+      <span class="seg" id="lType"></span>
+      <span class="chips"><button type="button" id="lReset">Jammer 10–49 s</button><button type="button" id="lGap">Add a 2 s gap at 30 s</button><button type="button" id="lFlicker">Flicker before onset</button></span>
+    </div>
+    <div style="display:grid;gap:4px">
+      <div class="cap">Rule matches (click to toggle), one KPM report per second</div>
+      <div class="strip" id="lIn" role="group" aria-label="Rule match per second"></div>
+      <div class="cap">Alarm state the monitor computes</div>
+      <div class="strip st" id="lOut"></div>
+      <div class="axis" id="lAxis"></div>
+    </div>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--noc);opacity:.7"></span>pending (persistence filter)</span>
+      <span><span class="sw" style="background:var(--alarm)"></span>active</span>
+      <span><span class="sw" style="background:var(--alarm);opacity:.4"></span>active, clear timer running</span>
+    </div>
+    <div class="readouts" id="lRead"></div>
+    <div class="cap">Port of the per-type loop in <code>AlarmMonitor.on_report</code> (alarm_monitor.py:96), with reports idealised to exactly 1 s apart. In the real demo each report averages the last 8 s, so the rule itself starts matching a few seconds after the jammer goes on.</div>
+  </div>
+
+  <div class="prose">
+    <h3 style="margin-top:10px">5b · AgentRAN guardrails (interference_agent._guardrails)</h3>
+    <p>The LLM proposes a complete new UL blocklist as JSON. Code, not the model, decides what is actually sent to the gNB. Ranges are clamped to 0–106, malformed or empty ones are dropped, overlapping ones are merged, and the whole answer is rejected if it would block more than 40 % of the carrier (42 PRBs). Try an answer.</p>
+  </div>
+  <div class="bench">
+    <div class="controls"><span class="chips" id="gPresets"></span></div>
+    <div class="two">
+      <label style="display:grid;gap:4px;font-size:.85rem;color:var(--ink-2)">LLM decision (the last JSON object in its answer)<textarea id="gIn" rows="4" spellcheck="false"></textarea></label>
+      <label style="display:grid;gap:4px;font-size:.85rem;color:var(--ink-2)">Current UL blocklist ([start, stop) PRBs)<input type="text" id="gCur" value="[]"></label>
+    </div>
+    <div class="card detail" id="gOut"></div>
+    <div class="cap">Port of <code>_guardrails</code> (interference_agent.py:194), with <code>CONFIG["max_block_fraction"] = 0.4</code> and <code>nof_prb = 106</code>. Python's <code>int()</code> rules are kept: numbers are truncated, numeric strings are accepted, and anything else drops the range.</div>
+  </div>
+
+  <div class="prose">
+    <h3 style="margin-top:10px">5c · Counter correlation (catalogue.correlate)</h3>
+    <p>For the active alarm type, the catalogue lists which counters to read, grouped by role. <code>get_counters</code> fetches them live from the shim. It also takes each counter's mean over the window <code>[onset − 40 s, onset − 5 s]</code> from the shim's history, so the comparison point is before the alarm started. <code>_status</code> then applies the counter's <code>normal</code> rule from the YAML:</p>
+  </div>
+  <div class="bench">
+    <div class="scroll"><table>
+      <thead><tr><th>normal rule in YAML</th><th>DEVIATES when</th><th>Example counter</th></tr></thead>
+      <tbody>
+        <tr><td><code>empty: true</code></td><td>the value is a non-empty list</td><td>interfered_prb_ranges</td></tr>
+        <tr><td><code>max_below: 12</code></td><td>the largest element ≥ 12</td><td>prb_iot_profile</td></tr>
+        <tr><td><code>below: x</code></td><td>value ≥ x</td><td>carrier_iot (2 dB), ul_bler (10 %), ul_blocked_prbs (27)</td></tr>
+        <tr><td><code>rise_db_below: x</code></td><td>value − before ≥ x</td><td>rtwp, noise_floor (3 dB)</td></tr>
+        <tr><td><code>drop_db_below</code> / <code>drop_below: x</code></td><td>before − value ≥ x</td><td>ul_sinr (5 dB), ul_mcs (5), dl_cqi (3)</td></tr>
+        <tr><td><code>drop_pct_below: x</code></td><td>100·(before − value)/before ≥ x</td><td>ul_throughput (30 %)</td></tr>
+        <tr><td>no rule, a text value, or no "before" value</td><td>never (status <code>info</code>)</td><td>interference_temporal, ul_buffer</td></tr>
+      </tbody>
+    </table></div>
+    <div class="cap">From <code>catalogue._status</code> (catalogue.py:222) and <code>_before</code> (:203). Relative rules need a "before" value, so without an active alarm (no onset) they report <code>info</code>. The verdict string counts deviating counters per role (<code>correlate</code>, :287).</div>
+  </div>
+
+  <div class="prose">
+    <h3 style="margin-top:10px">5d · The PRB blocklist inside the scheduler</h3>
+    <p>The only change to oCUDU's scheduling logic is two calls, one for DL and one for UL. Before the UE scheduler picks VRBs for a grant, it asks the blocklist to mark the blocked CRBs as already used. The grant then cannot land on them. Common channels (SSB, SIB, RAR, Msg3, PUCCH, fallback) are allocated elsewhere and are not affected. The blocklist is a process-wide singleton. The remote-control thread writes it with atomic stores, and the scheduler thread reads it without a lock.</p>
+  </div>
+  <div class="bench">
+    <pre class="code"><span class="k">// lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp:1041  update_used_ul_vrbs()</span>
+prb_bitmap used_ul_prbs =
+    cell_alloc[pusch_slot].ul_res_grid.used_prbs(init_ul_bwp.generic_params.scs, ul_crb_lims, symbols_to_check);
+<span class="k">// AgentRAN demo: PRBs blocked at runtime (e.g. due to UL interference) are treated as occupied.</span>
+sched_prb_blocklist::instance().apply(
+    cell_alloc.cfg.cell_index, sched_prb_blocklist::direction::ul, ul_crb_lims.start(), used_ul_prbs);
+used_ul_vrbs = used_ul_prbs.convert_to&lt;vrb_bitmap&gt;();
+
+<span class="k">// include/ocudu/scheduler/sched_prb_blocklist.h  (per cell × {ul, dl}: NOF_WORDS = (MAX_NOF_PRBS + 63) / 64 std::atomic&lt;uint64_t&gt; words, plus a version)</span>
+void set(unsigned cell_index, direction dir, const std::array&lt;uint64_t, NOF_WORDS&gt;&amp; words);   <span class="k">// remote command thread</span>
+void apply(unsigned cell_index, direction dir, unsigned bwp_crb_start, Bitmap&amp; used) const;   <span class="k">// scheduler thread, every slot</span></pre>
+    <div class="cap">Relaxed atomic loads mean that a new blocklist takes effect from the next slot the scheduler builds. A slot may briefly see a mix of old and new words. That is harmless here, because both versions are valid lists. To also block DL, send <code>"direction": "dl"</code>. The DL hook is in place, but no agent uses it yet.</div>
+  </div>
+
+  <div class="prose">
+    <h3 style="margin-top:10px">5e · One MCP worker task (interference_agent._mcp_worker)</h3>
+    <p>fastmcp ties a client connection to the asyncio task that opened it. <code>evaluate()</code> is called from three different tasks: its own closed loop, the NOC hand-over and the dashboard button. Calling the MCP client directly from those tasks fails. So <code>work_loop</code> opens the session once and starts <code>_mcp_worker</code> inside it. <code>call_tool</code> only puts <code>(name, args, future)</code> on a queue and waits for the future. If you add an MCP tool, call it through <code>call_tool</code>, never through <code>self.client</code>. <code>evaluate</code> also holds <code>self.lock</code>, so two decisions never interleave.</p>
+  </div>
+</section>
+
+<section>
+  <div class="prose">
+    <div class="step">STEP 6 · CONTRACTS</div>
+    <h2>The data that crosses the boundaries</h2>
+    <p>These shapes are the interfaces between modules. If you change one, update every reader listed. Pick a payload to see a trimmed real example and who produces and consumes it.</p>
+  </div>
+  <div class="bench">
+    <div class="controls"><span class="phase" id="cTabs"></span></div>
+    <div class="cap" id="cWho"></div>
+    <div class="payload" id="cBody" style="max-height:340px"></div>
+  </div>
+  <div class="prose"><h3 style="margin-top:6px">Event bus (demo_server.Bus.emit → SSE /api/events)</h3>
+    <p>Every page of the dashboard is built from this stream, plus a poll of <code>/api/state</code> once per second. The bus keeps the last 3,000 events, so a page that opens late still sees the whole incident.</p></div>
+  <div class="bench"><div class="scroll"><table id="evTable"></table></div>
+    <div class="cap">Emitters from <code>grep emit(</code> over agentran_ocudu/*.py. The message-flow mapping is in <code>static/core.js</code> (<code>eventMessages</code>), which decides how each event is drawn as an arrow between lanes.</div></div>
+  <div class="prose"><h3 style="margin-top:6px">Endpoints and tools</h3></div>
+  <div class="bench"><div class="scroll"><table id="epTable"></table></div></div>
+</section>
+
+<section>
+  <div class="prose">
+    <div class="step">STEP 7 · MAINTAINING IT</div>
+    <h2>How to change the common things</h2>
+    <p>Recipes for the changes most likely to come up. Each one lists the files to touch, in order, and how to check the result.</p>
+  </div>
+  <div id="recipes"></div>
+</section>
+
+<section class="prose">
+  <div class="step">STEP 8 · SHARP EDGES</div>
+  <h2>Assumptions and debts to know about</h2>
+  <p>These are deliberate simplifications of a single-cell lab demo, or things that bit during development. Each one names where it lives.</p>
+  <ul id="edges"></ul>
+</section>
+</main>
+<script>
+
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const LC = { gnb: 'var(--radio)', itf: 'var(--alarm)', shim: 'var(--meas)', cat: 'var(--meas)', mon: 'var(--alarm)', noc: 'var(--noc)', llm: 'var(--llm)', ar: 'var(--ar)', mcp: 'var(--ar)', ui: 'var(--ui)' };
+const LN = { gnb: 'oCUDU gNB', itf: 'interferer', shim: 'E2 shim', cat: 'catalogue', mon: 'monitor', noc: 'NOC agent', llm: 'Nemotron', ar: 'AgentRAN', mcp: 'MCP', ui: 'server / UI' };
+const lane = k => `<span class="lane" style="--lc:${LC[k]}">${LN[k]}</span>`;
+const ORG = { new: 'new', patch: 'patched', reuse: 'reused', ext: 'external' };
+const org = k => `<span class="org ${k}">${ORG[k]}</span>`;
+
+/* ================================================================ 1. origin */
+const ORIGIN = [
+  ['new', 'demo', 'E2-like shim', 'e2/ocudu_e2_shim.py', 'Turns gNB metrics and PHY-tap reports into KPMs (REST and a push subscription). Maps control requests to gNB remote commands.',
+    ['Plays the role that InfluxDB, dl_metrics_forwarder.py and UL_control_termination.py play for AgentRAN\'s OAI setup.', 'Not a real E2 node: oCUDU has a real E2 agent (lib/e2: E2SM-KPM, RC, CCC), which the demo does not use.']],
+  ['new', 'demo', 'Counter catalogue', 'telemetry/catalogue.yaml, catalogue.py, mcp_telemetry.py', '23 counters and 4 alarm types, plus deterministic classify() and correlate(). Also exposed as an MCP server.',
+    ['Used by the alarm monitor (classification) and by the NOC tools (correlation).', 'mcp_telemetry.py offers the same functions to any MCP client. The demo does not start it.']],
+  ['new', 'demo', 'Alarm monitor', 'agentran_ocudu/alarm_monitor.py', 'Subscribes to KPM reports, classifies each one, and runs the raise and clear lifecycle per alarm type. Keeps the KPI baseline.', []],
+  ['new', 'demo', 'NOC live tools and session loop', 'agentran_ocudu/noc_live.py', 'Runs the recipe\'s ReAct loop against vLLM. Answers its 17 tools from the live network. apply_configuration hands over to AgentRAN.', []],
+  ['new', 'demo', 'PRB interference agent', 'agentran_ocudu/interference_agent.py', 'An AgentRAN agent: sense through MCP, decide with Nemotron, guardrails, act, verify. Runs on demand and in closed loop.', []],
+  ['new', 'demo', 'oCUDU MCP server', 'agentran_ocudu/mcp_ocudu.py', 'Four MCP tools over the shim REST API. It is the counterpart of AgentRAN\'s mcp_local_UL.py for OAI.', []],
+  ['new', 'demo', 'LLM client', 'agentran_ocudu/llm.py', 'An async OpenAI-compatible client that returns reasoning, content and tool calls, plus a JSON extractor.', ['Used instead of AgentRAN\'s shared/llm_client.VLLMClient, which returns only the final content. The dashboard shows the reasoning.']],
+  ['new', 'demo', 'Orchestrator and dashboard', 'agentran_ocudu/demo_server.py, static/', 'FastAPI on :7870. Event bus, SSE stream, API, and five dashboard pages.', []],
+  ['new', 'demo', 'UL channel emulator', 'interference/zmq_interferer.py', 'A ZMQ broker between the srsUE TX and the gNB RX. Adds a noise floor and a band-limited jammer. REST control on :8190.', []],
+  ['new', 'demo', 'Launch scripts and configs', 'scripts/, configs/, docker/', 'ran.sh, demo.sh, llm.sh, the unattended scenario, the gNB, UE and Open5GS configs, and the Docker Compose file for the core and UE.', []],
+  ['new', 'ocudu', 'sched_prb_blocklist', 'include/ocudu/scheduler/sched_prb_blocklist.h', 'A new header: a lock-free per-cell UL/DL CRB blocklist singleton with set / get / any / apply.', []],
+  ['new', 'ocudu', 'prb_interference_tap plugin', 'plugins/prb_interference_tap/', 'A new PHY-tap plugin: per-PRB N+I on unoccupied REs and on empty DM-RS REs, plus a PUSCH usage map, sent as UDP JSON every 500 ms.', ['Built automatically: oCUDU\'s top-level CMake globs plugins/* (ENABLE_PLUGINS=ON).']],
+  ['patch', 'ocudu', 'Remote commands', 'apps/units/flexible_o_du/o_du_high/du_high/commands/du_high_remote_commands.{h,cpp}', 'Adds prb_blocklist_set_remote_command and prb_blocklist_get_remote_command (+107 lines).', ['They implement oCUDU\'s existing app_services::remote_command interface: get_name, get_description, execute(json).']],
+  ['patch', 'ocudu', 'Command registration', 'apps/units/flexible_o_du/o_du_high/o_du_high_unit_factory.cpp', 'Two push_back lines in create_application_unit_commands (line 232).', []],
+  ['patch', 'ocudu', 'UE scheduler hook', 'lib/scheduler/ue_scheduling/intra_slice_scheduler.cpp', 'Calls sched_prb_blocklist::apply in update_used_dl_vrbs and update_used_ul_vrbs (+10 lines).', []],
+  ['reuse', 'ocudu', 'Remote control server', 'apps/services/remote_control/', 'The websocket on :8101 and its command dispatcher. The two new commands plug into it.', ['Also serves metrics_subscribe: the shim\'s source of per-UE and cell JSON metrics (du_report_period 1000 ms).']],
+  ['reuse', 'ocudu', 'PHY-tap hook', 'include/ocudu/phy/upper/phy_tap/phy_tap.h, upper_phy_factories', 'The phy_tap / phy_tap_factory interfaces and the create_phy_tap_factory symbol, enabled by expert_phy.enable_phy_tap.', ['The plugin overrides handle_ul_symbol, handle_quiet_grid and handle_prach_window (empty).', 'Arguments come from expert_phy.phy_tap_arguments: "udp=127.0.0.1:55555,period_ms=500,cal_db=0,guard=2".']],
+  ['reuse', 'ocudu', 'gNB, scheduler, ZMQ radio', 'oCUDU at ea1f0fe', 'Everything else in the gNB is unchanged upstream code.', []],
+  ['reuse', 'agentran', 'BaseAgent', 'agents/base_agent.py', 'The PRB interference agent subclasses it.', ['Uses agent_type, state, running, start() → work_loop(), and handle_command(): set_intent, pause, resume, clear_history. The demo adds clear_all_blocks.']],
+  ['reuse', 'agentran', 'SharedState', 'shared/state.py', 'One instance in demo_server holds the agent\'s status (running = closed loop), its intent and its decision history.', ['Calls: get/set_status, get/set_intent, push_history("prb_interference:decisions").']],
+  ['reuse', 'agentran', 'MCP control pattern', 'mcp_local_UL.py, agents/prb_agent.py', 'The same shape: an agent holds a fastmcp Client to a stdio MCP server that wraps the gNB control API.', ['A pattern, not code: mcp_ocudu.py is a new server, and it uses the standalone fastmcp package (mcp>=2 removed mcp.server.fastmcp).', 'Not used: InfluxDB, shared/llm_client, the OAI agents.']],
+  ['reuse', 'noc', 'Recipe core', '~/Nemo/NemoSkills/recipes/noc-reasoning-agent/scripts/explore_core.py', 'Loaded in place with importlib. Nothing in the recipe is modified.', ['load_prompt_and_tools(): the incident user template and the 17 tool schemas (prompts/prompt_incident.yaml).', 'sop_for(fault_category): the SOP text from scripts/utils/reasoning_processes.py.', 'DEFAULT_SYSTEM, fallback_tool_calls(), parse_args_json(), extract_close_code().', 'Not used: the work-log replay that answers tools in the recipe, and the training pipelines.']],
+  ['ext', 'ext', 'srsUE, Open5GS, iperf3', '~/srsRAN_4G/build, docker/', 'The UE (in a privileged container), the 5GC and the 30 Mbps UL load.', []],
+  ['ext', 'ext', 'Nemotron-3-Nano in vLLM', 'scripts/llm.sh, container edge_llm', 'One OpenAI-compatible server on :8000, shared by both agents and launched as in the MWC27 orchestrator.', []],
+  ['ext', 'ext', 'Python libraries', '~/.venvs/agentran-demo', 'FastAPI, uvicorn, websockets, httpx, fastmcp, openai, PyYAML, numpy, pyzmq.', []],
+];
+const OWN = { demo: 'ocudu_demo', ocudu: 'oCUDU', agentran: 'AgentRAN', noc: 'NOC recipe', ext: 'third party' };
+let oF = 'all', oSel = 0;
+function drawOrigin() {
+  const F = [['all', 'All'], ['new', 'New'], ['patch', 'Patched'], ['reuse', 'Reused'], ['ext', 'External'], ['o:ocudu', 'oCUDU'], ['o:agentran', 'AgentRAN'], ['o:noc', 'NOC recipe']];
+  $('oFilter').innerHTML = F.map(([k, l]) => `<button type="button" data-f="${k}" aria-pressed="${k === oF}">${l}</button>`).join('');
+  $('oFilter').querySelectorAll('button').forEach(b => b.onclick = () => { oF = b.dataset.f; const r = rows(); if (!r.includes(oSel)) oSel = r[0]; drawOrigin(); });
+  const rows = () => ORIGIN.map((r, i) => i).filter(i => oF === 'all' || (oF.startsWith('o:') ? ORIGIN[i][1] === oF.slice(2) : ORIGIN[i][0] === oF));
+  $('oTable').innerHTML = '<thead><tr><th>Kind</th><th>Component</th><th>From</th><th>Where</th></tr></thead><tbody>' + rows().map(i => {
+    const [k, o, n, p] = ORIGIN[i];
+    return `<tr class="pick ${i === oSel ? 'sel' : ''}" data-i="${i}" tabindex="0"><td>${org(k)}</td><td><b>${esc(n)}</b></td><td>${OWN[o]}</td><td class="path">${esc(p)}</td></tr>`;
+  }).join('') + '</tbody>';
+  $('oTable').querySelectorAll('tr.pick').forEach(tr => { const go = () => { oSel = +tr.dataset.i; drawOrigin(); }; tr.onclick = go; tr.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
+  const [k, o, n, p, what, more] = ORIGIN[oSel];
+  $('oDetail').innerHTML = `<h3>${esc(n)} ${org(k)}</h3><div class="file">${esc(p)} · ${OWN[o]}</div><div>${esc(what)}</div>${more.length ? `<ul style="margin:0">${more.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`;
+}
+drawOrigin();
+
+/* ================================================================ 2. processes */
+const PROCS = [
+  { id: 'gnb', x: 20, y: 40, w: 240, h: 128, c: 'var(--radio)', t: 'gNB · oCUDU (C++)', s: 'build/apps/gnb/gnb, patched clone',
+    m: ['scheduler + sched_prb_blocklist', 'remote control ws :8101', 'prb_interference_tap → UDP :55555', 'ZMQ radio tx :4000 / rx :4101'],
+    d: { start: 'scripts/ran.sh start (step 2/5), as the current user', ports: 'ws :8101 (remote control + metrics), ZMQ tx :4000, rx :4101 (connects to the broker), sends UDP to :55555, N2 to 10.63.1.2', logs: '~/agentran_demo/logs/gnb.out (stdout) and gnb.log (oCUDU logger)', cfg: 'configs/gnb_zmq_fdd_n3_20mhz.yml', note: 'Stop it with SIGINT (ran.sh does). The PHY tap runs inside the upper-PHY thread, so keep its work per symbol small.' } },
+  { id: 'itf', x: 20, y: 200, w: 240, h: 92, c: 'var(--alarm)', t: 'Interferer (Python)', s: 'interference/zmq_interferer.py',
+    m: ['ZMQ broker UE :4001 → gNB :4101', 'noise floor + jammer buffer', 'REST :8190'],
+    d: { start: 'scripts/ran.sh start (step 3/5)', ports: 'binds :4101 (REP for the gNB), connects to the UE at :4001 (REQ), HTTP :8190', logs: '~/agentran_demo/logs/interferer.out', cfg: 'command-line flags (--noise-dbfs, --nof-prb, ...)', note: 'The gNB and UE run in lockstep through it. If it dies, the gNB blocks waiting for UL samples.' } },
+  { id: 'ue', x: 20, y: 324, w: 240, h: 92, c: 'var(--ext)', t: 'Docker: srsUE + 5GC', s: 'compose project agentran-ocudu',
+    m: ['agentran_ue: srsUE + iperf3 UL', 'agentran_5gc: Open5GS + sink'],
+    d: { start: 'scripts/ran.sh start (steps 1, 4, 5)', ports: 'UE ZMQ tx :4001 / rx :4000; core on 10.63.1.0/24', logs: '~/agentran_demo/logs/ (UE logs, iperf_ul.out)', cfg: 'configs/ue_zmq.conf, configs/open5gs-5gc.yml, docker/docker-compose.yml', note: 'The first UE start in a fresh state directory spends minutes on FFTW planning. The wisdom is cached in ~/agentran_demo/state/ue_home.' } },
+  { id: 'shim', x: 360, y: 40, w: 240, h: 128, c: 'var(--meas)', t: 'E2 shim (Python)', s: 'e2/ocudu_e2_shim.py',
+    m: ['FastAPI :8180', 'metrics + blocklist tasks', 'UDP :55555 listener', 'WS /kpm/subscribe'],
+    d: { start: 'scripts/demo.sh start', ports: 'HTTP/WS :8180, UDP :55555, client of ws :8101', logs: '~/agentran_demo/logs/shim.out', cfg: '--gnb-ws, --udp, --cal-dbm; baseline in ~/agentran_demo/state/prb_baseline.json', note: 'History holds 900 s in memory. Endpoints that read the deques must be async def (one event-loop thread). Sync handlers run in a threadpool and raised "deque mutated during iteration".' } },
+  { id: 'demo', x: 360, y: 200, w: 240, h: 234, c: 'var(--noc)', t: 'Demo server (Python)', s: 'agentran_ocudu/demo_server.py',
+    m: ['FastAPI :7870 + static dashboard', 'Bus (events, SSE)', 'task: AlarmMonitor.run', 'task: PRBInterferenceAgent.start', 'task per incident: run_noc_session', 'imports telemetry.catalogue', 'child: mcp_ocudu.py (stdio)', 'one asyncio event loop'],
+    d: { start: 'scripts/demo.sh start', ports: 'HTTP :7870; client of :8180 (WS + REST), :8190, :8000', logs: '~/agentran_demo/logs/demo.out; NOC runs in ~/agentran_demo/state/noc_runs/*.json; tickets.jsonl', cfg: 'env: OCUDU_SHIM_URL, OCUDU_SHIM_WS, INTERFERER_URL, VLLM_URL, VLLM_MODEL, NOC_RECIPE_DIR, PRB_AGENT_INTERVAL, DEMO_STATE', note: 'SIGTERM can hang while SSE clients are connected. Restart it with kill -9 on the pid in ~/agentran_demo/logs/run/demo.pid, then demo.sh start.' } },
+  { id: 'llm', x: 700, y: 40, w: 240, h: 92, c: 'var(--llm)', t: 'vLLM · Nemotron (container)', s: 'scripts/llm.sh, container edge_llm',
+    m: ['OpenAI API :8000/v1', 'shared by NOC agent and AgentRAN'],
+    d: { start: 'scripts/llm.sh up (demo.sh calls it); about 75 s to ready', ports: 'HTTP :8000', logs: 'scripts/llm.sh logs', cfg: '45 % GPU memory, 32k context, prefix caching; same launch as ~/MWC27/ochestrator', note: 'Do not use the recipe\'s serve_nemotron_vllm.sh: its FlashInfer MoE flag spends about 30 min JIT-compiling on this GPU.' } },
+  { id: 'ui', x: 700, y: 196, w: 240, h: 128, c: 'var(--ui)', t: 'Browser dashboard', s: 'static/*.js, http://127.0.0.1:7870',
+    m: ['poll /api/state every 1 s', 'EventSource /api/events', 'pages #/ #/noc #/agentran', '#/catalogue #/flow'],
+    d: { start: 'open http://127.0.0.1:7870 (remote: ssh -L 7870:localhost:7870)', ports: '—', logs: 'browser console', cfg: '—', note: 'Plain JS with no build step. Each page registers onState() and a pageopen listener. CSS class names are global, so scope new styles under the page (.tools .tool, not .tool).' } },
+  { id: 'tmcp', x: 700, y: 344, w: 240, h: 110, c: 'var(--meas)', t: 'mcp_telemetry.py (optional)', s: 'not started by demo.sh',
+    m: ['MCP stdio tools: list_alarm_types,', 'find_counters, get_counters,', 'correlate_alarm'],
+    d: { start: 'python telemetry/mcp_telemetry.py, started by any MCP client', ports: 'stdio; reads the shim at :8180', logs: 'stderr of its parent', cfg: 'OCUDU_SHIM_URL', note: 'Gives other agents the same catalogue functions that the NOC tools call in-process.' } },
+];
+const LINKS = [
+  ['gnb', 'shim', '', 260, 70, 360, 70], ['shim', 'gnb', '', 360, 128, 260, 128],
+  ['itf', 'gnb', '', 140, 200, 140, 168], ['ue', 'itf', '', 140, 324, 140, 292],
+  ['shim', 'demo', '', 480, 168, 480, 200], ['demo', 'llm', '', 600, 240, 700, 100],
+  ['demo', 'ui', '', 600, 262, 700, 262], ['demo', 'itf', '', 360, 280, 260, 250], ['tmcp', 'shim', '', 760, 344, 600, 140],
+];
+let pSel = 'demo';
+function drawProcs() {
+  const S = $('procs');
+  let h = '<defs><marker id="pa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ink-3)"/></marker></defs>';
+  LINKS.forEach(([a, b, l, x1, y1, x2, y2]) => {
+    const on = a === pSel || b === pSel;
+    h += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${on ? 'var(--ink)' : 'var(--ink-3)'}" stroke-width="${on ? 2.2 : 1.3}" marker-end="url(#pa)" opacity="${on ? 1 : .6}"/>`;
+  });
+  const LBL = [['metrics ws', 310, 62, 'middle'], ['tap UDP', 310, 84, 'middle'], ['blocklist', 310, 120, 'middle'], ['set / get', 310, 144, 'middle'], ['UL IQ (ZMQ)', 148, 188, 'start'], ['UL IQ', 148, 312, 'start'],
+    ['kpm_report push · REST', 488, 188, 'start'], ['chat', 654, 152, 'end'], ['SSE', 650, 254, 'middle'], ['/api/*', 650, 278, 'middle'], ['jammer', 310, 254, 'middle'], ['control', 310, 290, 'middle'], ['REST', 676, 224, 'start']];
+  LBL.forEach(([t, x, y, a]) => { h += `<text x="${x}" y="${y}" text-anchor="${a}" class="elabel">${t}</text>`; });
+  PROCS.forEach(p => {
+    h += `<g class="proc ${p.id === pSel ? 'sel' : ''}" data-p="${p.id}" tabindex="0" role="button" aria-label="${esc(p.t)}">`
+      + `<rect class="box" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="8" fill="var(--panel)" stroke="${p.c}"/>`
+      + `<rect x="${p.x}" y="${p.y}" width="6" height="${p.h}" rx="3" fill="${p.c}"/>`
+      + `<text class="t" x="${p.x + 16}" y="${p.y + 20}">${esc(p.t)}</text><text class="s" x="${p.x + 16}" y="${p.y + 35}">${esc(p.s)}</text>`
+      + p.m.map((m, i) => `<text class="m" x="${p.x + 16}" y="${p.y + 54 + i * 21}">· ${esc(m)}</text>`).join('') + '</g>';
+  });
+  h += `<text x="20" y="22" class="plane">RAN (started by ran.sh)</text><text x="360" y="22" class="plane">MEASUREMENT + AGENTS (demo.sh)</text><text x="700" y="22" class="plane">MODEL + VIEW</text>`;
+    S.innerHTML = h;
+  S.querySelectorAll('.proc').forEach(g => { const go = () => { pSel = g.dataset.p; drawProcs(); }; g.onclick = go; g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
+  const p = PROCS.find(q => q.id === pSel), d = p.d;
+  $('pDetail').innerHTML = `<h3>${esc(p.t)}</h3><div class="file">${esc(p.s)}</div><table><tbody>`
+    + [['Started by', d.start], ['Ports', d.ports], ['Logs', d.logs], ['Config', d.cfg], ['Watch out', d.note]].map(([k, v]) => `<tr><th style="width:120px">${k}</th><td>${esc(v)}</td></tr>`).join('') + '</tbody></table>';
+}
+drawProcs();
+
+/* ================================================================ 3. modules */
+// [file, lines, origin, lane, group, purpose, [[fn, line, what, calledBy]]]
+const MODS = [
+  ['ocudu_patches · scheduler + commands', '+206', 'patch', 'gnb', 'oCUDU (C++)', 'The control path inside the gNB: a remote command writes the blocklist, the scheduler reads it every slot.', [
+    ['prb_blocklist_set_remote_command::execute', 'du_high_remote_commands.cpp:867', 'Parses cell_index, direction and [start, stop) ranges into a CRB bitmap, then calls sched_prb_blocklist::set. Replies with the applied ranges.', 'remote_command_dispatcher, on {"cmd":"prb_blocklist_set"} from the shim'],
+    ['prb_blocklist_get_remote_command::execute', 'du_high_remote_commands.cpp:900', 'Returns {"ul": [...], "dl": [...]} as ranges (blocklist_to_ranges, :851).', 'shim ws_command, blocklist_refresh_task every 5 s'],
+    ['create_application_unit_commands', 'o_du_high_unit_factory.cpp:232', 'Registers both commands with the remote control server.', 'gNB start-up'],
+    ['sched_prb_blocklist::set / get / any', 'sched_prb_blocklist.h:34 / 47 / 61', 'Store and load the atomic words of one (cell, direction) mask. set bumps a version counter.', 'remote commands'],
+    ['sched_prb_blocklist::apply', 'sched_prb_blocklist.h:77', 'Sets the bit of every blocked CRB inside the BWP in the scheduler\'s "used" bitmap.', 'intra_slice_scheduler, every slot'],
+    ['intra_slice_scheduler::update_used_dl_vrbs / update_used_ul_vrbs', 'intra_slice_scheduler.cpp:937 / 997 (hooks at 976, 1044)', 'Builds the used-PRB map of a slot before UE grant allocation. Calls apply for DL and UL.', 'oCUDU UE scheduler'],
+  ]],
+  ['plugins/prb_interference_tap', '438', 'new', 'gnb', 'oCUDU (C++)', 'The per-PRB UL interference counter. It runs inside the upper PHY on every received UL symbol.', [
+    ['create_phy_tap_factory', 'prb_interference_tap.cpp:462', 'The entry point oCUDU calls when expert_phy.enable_phy_tap is true. Parses phy_tap_arguments and creates one shared aggregator.', 'upper_phy_factories'],
+    ['prb_interference_tap::handle_ul_symbol', ':257', 'Per symbol: marks the PRBs used by PUSCH (±guard), PUCCH and SRS, and the PUSCH PRBs whose DM-RS leaves CDM group 1 empty. On the last symbol of the slot it calls measure().', 'upper PHY UL processor'],
+    ['prb_interference_tap::measure', ':369', 'N+I per PRB, in linear units. On unoccupied PRBs: mean RE power over the slot. Inside PUSCH: odd-subcarrier REs of the DM-RS symbols.', 'handle_ul_symbol, handle_quiet_grid'],
+    ['prb_ni_aggregator::add_slot', ':121', 'Accumulates N+I, max, RSSI and PUSCH usage per PRB, under a mutex.', 'measure'],
+    ['prb_ni_aggregator::report', ':170', 'Every period_ms (500) sends {"type":"prb_ni", ni_db[], ni_max_db[], rssi_db[], pusch_use[], ...} as UDP JSON, then resets.', 'add_slot'],
+  ]],
+  ['interference/zmq_interferer.py', '267', 'new', 'itf', 'RAN side', 'The UL channel emulator. It is the only place where the jammer exists.', [
+    ['main', '202', 'Binds the gNB-facing REP socket, connects REQ to the UE, and forwards every burst through process(). Re-creates the UE socket if the UE stops answering.', 'ran.sh'],
+    ['ChannelEmulator._rebuild', '68', 'Precomputes a circular buffer: thermal noise plus band-limited complex Gaussian noise on [prb_start, prb_stop) at inr_db, optionally pulsed.', 'update'],
+    ['ChannelEmulator.process', '115', 'Adds the next slice of the buffer to a UE burst, so the jammer is continuous across bursts.', 'main loop'],
+    ['ChannelEmulator.update', '89', 'Applies new noise or interference settings.', 'POST /interference, /noise'],
+    ['make_http_handler', '167', 'GET /status and /spectrum; POST /interference and /noise.', 'demo_server.set_interferer, scenario script'],
+  ]],
+  ['e2/ocudu_e2_shim.py', '514', 'new', 'shim', 'Measurement', 'All telemetry in and all control out. The only process that talks to the gNB.', [
+    ['metrics_task', '291', 'Keeps a websocket to the gNB open with metrics_subscribe and feeds every message to State.on_metrics.', 'startup'],
+    ['UdpProto.datagram_received → State.on_prb', '325 → 91', 'Receives the tap\'s UDP reports and adds the dBm calibration offset (--cal-dbm). Keeps 900 s in a deque.', 'asyncio UDP endpoint'],
+    ['State.prb_summary', '132', 'Over a window: linear-average N+I per PRB, IoT = N+I − per-PRB baseline, ranges above the threshold, PUSCH usage map, share of the UE on interfered PRBs, RTWP, noise floor, carrier IoT.', 'make_snapshot'],
+    ['State.ue_summary / cell_summary', '193 / 229', 'Window means of per-UE metrics (SINR, MCS, BLER from ok/nok, bitrate, BSR, PHR, TA, DL CQI) and cell metrics.', 'make_snapshot'],
+    ['make_snapshot', '365', 'Puts {cell, ues, prb_interference} together. This is what every reader of KPMs receives.', '/kpm/snapshot, kpm_subscribe'],
+    ['kpm_subscribe', '381', 'WS /kpm/subscribe: reads {report_period_s, window_s, threshold_db} once, then pushes a kpm_report (snapshot + cached blocklist) every period.', 'AlarmMonitor.run'],
+    ['State.capture_baseline / load_baseline', '104 / 121', 'Per-PRB median N+I over 15 s with the jammer off, saved to prb_baseline.json. IoT is measured against it.', 'POST /baseline/capture'],
+    ['State.history', '240', 'Time series for the dashboard and for the catalogue\'s "before onset" values.', '/kpm/history'],
+    ['set_blocklist', '460', 'POST /control/prb_blocklist → ws_command(prb_blocklist_set). Logs the source and reason, and updates the cache.', 'mcp_ocudu.set_ul_prb_blocklist'],
+    ['ws_command', '282', 'Sends one command on a fresh websocket and waits for the reply with the same cmd.', 'set_blocklist, get_blocklist, blocklist_refresh_task'],
+  ]],
+  ['telemetry/catalogue.yaml', '307', 'new', 'cat', 'Measurement', 'The knowledge: what each counter means and where it comes from, and per alarm type its rule, severity, timers, SOP and counters by role. Edit this file before you edit code.', [
+    ['counters.<id>', '—', 'name, unit, scope, source, path (where the value sits in a snapshot: ue., prb., cell., blocklist.), history key, normal rule, related_3gpp.', 'catalogue.get_counters'],
+    ['alarm_types.<id>.detect', '—', 'A rule tree over features: all / any / leaf {feature, op, value}.', 'catalogue.classify'],
+    ['alarm_types.<id>.severity', '—', 'The first named rule that matches wins; otherwise default.', 'catalogue.classify'],
+    ['alarm_types.<id>.counters', '—', 'Role → counter ids: confirm, localise, impact, rule_out, mitigation.', 'catalogue.correlate'],
+    ['alarm_types.<id>.sop', '—', 'A key into the NOC recipe\'s SOPs. It becomes the incident\'s fault_category.', 'noc_live.build_incident_row'],
+  ]],
+  ['telemetry/catalogue.py', '360', 'new', 'cat', 'Measurement', 'Deterministic logic over the YAML, with no LLM involved. Classification and correlation both live here.', [
+    ['features', '42', 'Turns one snapshot plus the monitor\'s baseline into the numbers the rules are written against (max_interfered_range_prbs, carrier_iot_db, elevated_3db_fraction, rtwp_rise_db, ul_sinr_drop_db, service_impact, ul_blocked_prbs, ...).', 'classify, AlarmMonitor.on_report'],
+    ['eval_rule', '83', 'Evaluates all / any / leaf recursively. A leaf on a missing feature is false. The trace records the leaves that decided the result.', 'classify'],
+    ['classify', '113', 'Every alarm type whose rule matches, with severity, SOP, causes, timers and evidence. Types with needs_baseline are skipped until the baseline is learned.', 'AlarmMonitor.on_report'],
+    ['correlate', '287', 'Fetches all counters mapped to the alarm type, groups them by role, lists the deviating ones and builds a verdict.', 'LiveTools._corr, /api/correlate, mcp_telemetry'],
+    ['get_counters', '264', 'One _fetch (snapshot + blocklist + 180 s history), then _value, _before and _status per counter.', 'correlate'],
+    ['_before / _status', '203 / 222', 'Mean over [onset − 40 s, onset − 5 s]; normal or DEVIATES by the YAML rule (see 5c).', 'get_counters'],
+    ['correlation_txt', '313', 'The readable text the NOC tools return, grouped by role and marked "-> DEVIATES".', 'LiveTools'],
+    ['temporal_pattern', '331', 'Onset, duty cycle and spread of the IoT on the interfered PRBs: constant, intermittent or fluctuating.', '_value (computed: temporal)'],
+    ['find_counters', '136', 'By alarm type, returns its counters by role. By free-text symptom, returns keyword matches with synonyms and the best alarm types.', '/api/find_counters, mcp_telemetry'],
+  ]],
+  ['agentran_ocudu/alarm_monitor.py', '158', 'new', 'mon', 'Agents', 'The fault-management layer: counters in, classified alarms out.', [
+    ['AlarmMonitor.run', '71', 'Opens WS /kpm/subscribe with period 1 s and window 8 s, and calls on_report for every kpm_report. Reconnects every 2 s.', 'demo_server lifespan task'],
+    ['AlarmMonitor.on_report', '96', 'Runs features + classify, learns the baseline while healthy, and runs pending → raise → update → clear per type. Emits alarm_raised, alarm_update and alarm_cleared as copies.', 'run'],
+    ['alarm (property)', '56', 'The most severe active alarm, the one an incident is opened for.', 'noc_live, demo_server'],
+    ['active_alarms / baseline', '62 / 65', 'Active alarms sorted by severity; baseline KPIs plus RTWP and noise floor for features().', 'noc_live, on_report'],
+  ]],
+  ['agentran_ocudu/noc_live.py', '362', 'new', 'noc', 'Agents', 'The NOC reasoning agent: the recipe\'s prompt, tools and SOP, with tool answers from the live network.', [
+    ['run_noc_session', '305', 'The ReAct loop, max 20 turns. Each turn: llm.chat with the 17 tools, then every tool call goes to LiveTools.call and its result is appended as a tool message. Ends when the model answers without tools. Saves the run to state/noc_runs.', 'demo_server.start_noc'],
+    ['build_incident_row / build_prompt', '70 / 93', 'An incident row in the recipe\'s CSV schema, with fault_category = alarm.sop. Then the recipe\'s user template with the SOP filled in, and DEFAULT_SYSTEM plus a request for a summary.', 'run_noc_session, /api/agents/info'],
+    ['recipe_tools', '56', 'The recipe\'s 17 tool schemas. apply_configuration gains a free-text parameters argument.', 'run_noc_session'],
+    ['LiveTools.call', '146', 'Dispatches a tool name to the method t_<name>. Unknown tools return a message instead of failing.', 'run_noc_session'],
+    ['LiveTools._corr', '128', 'catalogue.correlate for the active alarm\'s type and onset, then correlation_txt limited to the given roles.', 't_query_rf_status, t_query_performance, t_query_resource_health, t_verify_recovery, t_apply_configuration'],
+    ['t_query_alarm', '156', 'Active alarms with problem code, probable causes and the rule conditions that matched.', 'LLM'],
+    ['t_query_rf_status / t_query_performance / t_query_resource_health', '194 / 181 / 170', 'Catalogue roles: confirm + localise + mitigation; impact (+ confirm if the metric mentions interference); rule_out plus scheduler health.', 'LLM'],
+    ['t_apply_configuration', '207', 'If the request is about PRBs or interference, it is a hand-over: set AgentRAN\'s intent, collect evidence, call agent.evaluate(trigger="noc"), switch AgentRAN to closed loop, and return what was really applied.', 'LLM'],
+    ['t_verify_recovery', '245', 'After 3 s: KPIs against the baseline, interfered ranges, blocklist, alarm state. SERVICE RESTORED if BLER < 10 % and SINR > baseline − 4 dB.', 'LLM'],
+    ['other t_* tools', '189–300', 'Static site facts (topology, power, containers, signalling), tickets written to tickets.jsonl, and denial of write actions other than configuration through AgentRAN.', 'LLM'],
+  ]],
+  ['agentran_ocudu/interference_agent.py', '300', 'new', 'ar', 'Agents', 'The AgentRAN PRB interference agent (subclass of BaseAgent).', [
+    ['evaluate', '227', 'One cycle under self.lock: sync the blocklist, read a snapshot, build the prompt, llm.chat, last_json_object, guardrails, set the blocklist if changed, wait 8 s, verify, record.', 't_apply_configuration, _loop, /api/agent/evaluate'],
+    ['_prompt', '151', 'System prompt (cell facts, contiguous PUSCH) and user prompt (intent, NOC request, evidence, IoT profile, PUSCH map, KPIs, current blocklist, last 4 decisions, rules, JSON answer format).', 'evaluate, /api/agents/info'],
+    ['_guardrails', '194', 'keep / clear / block. Clamps, drops malformed ranges, merges, and rejects more than 40 % blocked (see 5b).', 'evaluate'],
+    ['work_loop / _mcp_worker / call_tool', '96 / 87 / 76', 'Holds the fastmcp session and serialises all tool calls through one worker task (see 5e). Reconnects after 3 s on failure.', 'BaseAgent.start, evaluate'],
+    ['_loop', '120', 'Closed loop: every 1 s, if status is "running", at least 20 s have passed since the last decision and the LLM is ready, run evaluate("periodic").', 'work_loop'],
+    ['_sync_blocklist / _snapshot', '139 / 146', 'MCP get_prb_blocklist and get_kpm_snapshot (window 6 s, threshold 12 dB).', 'evaluate'],
+    ['handle_command', '270', 'Adds clear_all_blocks to BaseAgent\'s commands.', 'demo_server reset and clear'],
+    ['_kpi_brief / _outcome', '278 / 290', 'Before and after KPIs, and their deltas, for verification.', 'evaluate'],
+  ]],
+  ['agentran_ocudu/mcp_ocudu.py', '79', 'new', 'mcp', 'Agents', 'The stdio MCP server that AgentRAN uses to read and control the gNB. It runs as a child process of the demo server.', [
+    ['get_kpm_snapshot', '29', 'GET /kpm/snapshot.', 'AgentRAN _snapshot'],
+    ['get_prb_blocklist', '41', 'GET /control/blocklist.', 'AgentRAN _sync_blocklist'],
+    ['set_ul_prb_blocklist', '51', 'POST /control/prb_blocklist {direction: "ul", ranges, cell_index, source: "agentran:prb_interference", reason}.', 'AgentRAN evaluate'],
+    ['clear_ul_prb_blocklist', '68', 'The same call with ranges [].', 'handle_command clear_all_blocks'],
+  ]],
+  ['agentran_ocudu/llm.py', '74', 'new', 'llm', 'Agents', 'The one client of vLLM, shared by both agents.', [
+    ['chat', '28', 'chat.completions with tools and enable_thinking. Returns {reasoning, content, tool_calls}.', 'run_noc_session (temperature 0.6), evaluate (0.2)'],
+    ['last_json_object', '54', 'The last ```json block, or else the last balanced {...} that parses.', 'evaluate'],
+    ['ready', '46', 'A cheap models call, used to skip closed-loop cycles while vLLM is down.', '_loop, /api/state'],
+  ]],
+  ['agentran_ocudu/demo_server.py', '275', 'new', 'ui', 'Orchestrator + UI', 'Wires everything together and serves the dashboard.', [
+    ['module level', '44–90', 'Creates bus, SharedState (AgentRAN paused = closed loop off), agent, monitor(on_alarm=start_noc).', 'import'],
+    ['lifespan', '92', 'Starts the monitor.run and agent.start tasks.', 'uvicorn'],
+    ['Bus.emit', '49', 'Appends to the 3,000-event log and fans out to SSE queues.', 'every component'],
+    ['start_noc', '66', 'One NOC session at a time. Builds LiveTools and starts run_noc_session as a task.', '/api/noc/run, auto-run on alarm'],
+    ['state', '139', '/api/state: one gathered read of the shim, interferer and history, plus monitor, NOC and agent state.', 'dashboard poll, every 1 s'],
+    ['agents_info', '207', '/api/agents/info: prompts, tools, SOP, guardrails and the catalogue, for the detail pages.', 'dashboard loadInfo'],
+    ['correlate_view / find_counters_view', '233 / 243', '/api/correlate and /api/find_counters for the Counters & alarms page.', 'catalogue.js'],
+    ['reset / set_interferer / agent_mode', '248 / 158 / 184', 'Operator controls: back to a clean cell, set the jammer, closed loop on or off.', 'dashboard buttons'],
+  ]],
+  ['agentran_ocudu/static/', '1,228', 'new', 'ui', 'Orchestrator + UI', 'The dashboard: plain JavaScript in classic scripts that share globals, loaded in order by index.html.', [
+    ['core.js', 'poll 128, connect 134, route 162', 'Shared APP state, the 1 s poll, the SSE stream, hash routing, LANES, NOC_TOOL_BACKEND, eventMessages (:42, event → arrow), and evalRule (a port of catalogue.eval_rule).', 'every page'],
+    ['overview.js', 'renderOverview 251', 'The one-screen overview: PRB bars, waterfalls, KPI lanes, scenario controls, story text.', 'route #/'],
+    ['noc.js / agentran.js', 'nocRender 5 / arRender 22', 'Agent detail pages built from the events: prompts, turns, tool results, hand-over evidence, decision cycles.', 'route #/noc, #/agentran'],
+    ['catalogue.js', 'catRender 9', 'Live classification, live correlation, and the catalogue with symptom search.', 'route #/catalogue'],
+    ['flow.js / seq.js / arch.js', 'flowRender 5 / seqDiagram 25 / buildArch 30', 'Sequence diagrams and the animated architecture view.', 'pages'],
+  ]],
+  ['scripts/', '287', 'new', 'ui', 'Orchestrator + UI', 'Start, stop and drive the demo.', [
+    ['ran.sh start|stop|status|traffic', '—', '5GC → gNB → interferer → srsUE → UL iperf3 (UL_RATE, default 30M).', 'demo.sh'],
+    ['demo.sh start|stop [all]|status', '—', 'llm.sh up, ran.sh start, shim, demo server. Warns if there is no PRB baseline.', 'you'],
+    ['llm.sh up|down|status|logs|wait', '—', 'The Nemotron vLLM container edge_llm.', 'demo.sh'],
+    ['scenario_ul_interference.py', '—', 'An unattended run through the dashboard API (--start/--stop/--inr).', 'you'],
+  ]],
+  ['telemetry/test_catalogue.py', '101', 'new', 'cat', 'Measurement', 'Ten tests on synthetic reports. Run them after every catalogue change.', [
+    ['test_* (10)', '34–89', 'clean, narrowband with impact, mitigated is MINOR, wideband is RAN-004, bad UL without interference is SVC-005, wide blocklist is RAN-018, no baseline means no IoT alarms, evidence names the conditions, catalogue consistency, find_counters.', 'python -m telemetry.test_catalogue'],
+  ]],
+];
+let mSel = 7;
+function drawMods() {
+  const groups = [...new Set(MODS.map(m => m[4]))];
+  $('mList').innerHTML = groups.map(g => `<div class="col"><div class="grp">${esc(g)}</div>${MODS.map((m, i) => m[4] !== g ? '' : `<button type="button" style="--lane:${LC[m[3]]}" data-m="${i}" aria-pressed="${i === mSel}">${esc(m[0].replace('agentran_ocudu/', '').replace('telemetry/', '').replace('ocudu_patches · ', ''))}</button>`).join('')}</div>`).join('');
+  $('mList').querySelectorAll('button').forEach(b => b.onclick = () => { mSel = +b.dataset.m; drawMods(); });
+  const [f, n, o, l, , purpose, fns] = MODS[mSel];
+  $('mDetail').innerHTML = `<h3 style="font-family:var(--mono);font-size:.95rem">${esc(f)}</h3><div>${org(o)} ${lane(l)} <span class="cap">${esc(n)} lines</span></div><p style="margin:4px 0">${esc(purpose)}</p>`
+    + `<div class="scroll"><table class="fn"><thead><tr><th>Function</th><th>What it does</th><th>Called by</th></tr></thead><tbody>`
+    + fns.map(([fn, ln, w, by]) => `<tr><td><code>${esc(fn)}</code><div class="cap">${esc(ln)}</div></td><td>${esc(w)}</td><td class="cap">${esc(by)}</td></tr>`).join('') + '</tbody></table></div>';
+}
+drawMods();
+
+/* ================================================================ 4. call paths */
+const TRACES = [
+  ['Counters → alarm', 'Runs all the time. Every 500 ms the tap reports; every 1 s the shim pushes a report and the monitor classifies it.', [
+    ['gnb', 'prb_interference_tap.cpp:257 handle_ul_symbol', 'oCUDU\'s upper PHY calls the tap for every received UL symbol, with the PUSCH, PUCCH and SRS PDUs of the slot. The tap marks occupied PRBs (±2 guard) and the PUSCH PRBs with empty DM-RS REs.'],
+    ['gnb', ':369 measure → :121 add_slot → :170 report', 'On the last symbol it measures N+I per PRB and accumulates it. Every 500 ms it sends UDP JSON to 127.0.0.1:55555: {"type":"prb_ni","nof_prb":106,"ni_db":[…],"pusch_use":[…],…}.'],
+    ['gnb', 'remote control ws :8101 (upstream)', 'In parallel, the gNB pushes its JSON metrics (cells[].ue_list[]) every 1000 ms to any client that sent {"cmd":"metrics_subscribe"}.'],
+    ['shim', 'ocudu_e2_shim.py:325 → State.on_prb :91 · metrics_task :291 → on_metrics :72', 'The shim stores both streams with timestamps in 900 s deques.'],
+    ['shim', ':381 kpm_subscribe → :365 make_snapshot → prb_summary :132', 'Every report_period_s (1 s) it aggregates the last window_s (8 s): IoT per PRB against the learned baseline, interfered ranges, PUSCH usage, UE KPIs. It sends {"type":"kpm_report","seq":n,…,"blocklist":{…}}.'],
+    ['mon', 'alarm_monitor.py:71 run → :96 on_report', 'The monitor receives the pushed report on its subscription.'],
+    ['cat', 'catalogue.py:42 features → :113 classify → :83 eval_rule', 'The features are computed against the monitor\'s baseline, and each alarm type\'s detect rule from catalogue.yaml is evaluated. The result is a list of matches with severity, SOP and evidence.'],
+    ['mon', 'on_report lifecycle', 'After raise_after_s (6 s for RAN-003) of continuous matches it creates ALM-000n {type, problem_code, sop, severity, onset_t, evidence, kpi, baseline} and emits alarm_raised (a copy).'],
+    ['ui', 'demo_server.py:49 Bus.emit → :110 SSE → core.js connect', 'The event reaches every open dashboard page. If auto-run is on and this is now the top alarm, on_alarm = start_noc opens an incident.'],
+  ]],
+  ['Alarm → diagnosis', 'The NOC agent works the incident with the recipe\'s SOP. It reads counters only through tools, and the catalogue decides which counters each tool returns.', [
+    ['ui', 'demo_server.py:165 /api/noc/run → :66 start_noc', 'Creates LiveTools(monitor, agent, emit) and a task running run_noc_session(alarm).'],
+    ['noc', 'noc_live.py:70 build_incident_row → :93 build_prompt', 'fault_category = alarm.sop (for example ran_interference_mitigation). The recipe\'s core.load_prompt_and_tools() and core.sop_for() give the user prompt with the SOP; the system prompt is core.DEFAULT_SYSTEM plus one demo sentence.'],
+    ['llm', 'llm.py:28 chat (temperature 0.6, tools = recipe_tools())', 'POST :8000/v1/chat/completions with thinking on. The reply carries reasoning, content and tool_calls. If the model wrote the calls as text, core.fallback_tool_calls recovers them.'],
+    ['noc', ':146 LiveTools.call → :156 t_query_alarm', 'Usually the first tool. It returns the classified alarm: type, problem code, probable causes, matched rule conditions.'],
+    ['noc', ':194 t_query_rf_status → :128 _corr', 'The tool does not choose counters. It asks for roles (confirm, localise, mitigation) of the active alarm type.'],
+    ['cat', 'catalogue.py:287 correlate → :264 get_counters → :184 _fetch', 'GET :8180/kpm/snapshot, /control/blocklist and /kpm/history?seconds=180. Then _value, _before ([onset − 40, onset − 5]) and _status for every counter mapped to the type.'],
+    ['noc', 'catalogue.py:313 correlation_txt → tool message', 'The text, grouped by role with "-> DEVIATES" marks, goes back to the model as a role=tool message. The loop continues with query_performance, query_resource_health and so on.'],
+    ['noc', 'run_noc_session end', 'When the model answers without tool calls: core.extract_close_code, the run is saved to state/noc_runs/INC-LIVE-…json, and noc_end is emitted.'],
+  ]],
+  ['Decision → scheduler', 'Starts when the NOC agent calls apply_configuration with a PRB or interference request. AgentRAN decides the exact ranges.', [
+    ['noc', 'noc_live.py:207 t_apply_configuration', 'A keyword test on config_type + parameters (prb, interf, block, …) decides that this is a hand-over. It emits noc_handover, sets AgentRAN\'s intent, and builds the evidence {alarm_type, interfered_prb_ranges, temporal_pattern, ue_on_interfered_pct, verdict} from _corr(confirm, localise).'],
+    ['ar', 'interference_agent.py:227 evaluate(trigger="noc", request, evidence)', 'Takes self.lock, so a periodic cycle cannot run at the same time.'],
+    ['mcp', ':139 _sync_blocklist, :146 _snapshot → :76 call_tool → :87 _mcp_worker', 'Through the queue to the worker, then the fastmcp client, then the mcp_ocudu.py child (get_prb_blocklist, get_kpm_snapshot), then the shim REST API.'],
+    ['llm', ':151 _prompt → llm.chat (0.2) → llm.py:54 last_json_object', 'The model reads the IoT profile, the PUSCH map, the KPIs and the NOC evidence, and answers {"action":"block","ul_block_ranges":[[20,36]],"reasoning":"…"}.'],
+    ['ar', ':194 _guardrails', 'Clamp, drop malformed ranges, merge, cap at 42 PRBs. changed = ranges ≠ current blocklist. Emits agent_decision.'],
+    ['mcp', 'mcp_ocudu.py:51 set_ul_prb_blocklist → shim :460 set_blocklist → :282 ws_command', 'POST /control/prb_blocklist, then on ws :8101: {"cmd":"prb_blocklist_set","cell_index":0,"direction":"ul","ranges":[[20,36]]}.'],
+    ['gnb', 'du_high_remote_commands.cpp:867 execute → sched_prb_blocklist.h:34 set', 'The ranges become a CRB bitmap, stored atomically. The reply carries the applied ranges.'],
+    ['gnb', 'intra_slice_scheduler.cpp:1044 apply', 'From the next UL slot, CRBs 20–35 count as used. PUSCH is contiguous, so the UE\'s grant fits in 36–105.'],
+    ['ar', 'evaluate: sleep 8 s → _snapshot → :290 _outcome', 'Before and after KPIs, emitted as agent_verify. Back in t_apply_configuration, AgentRAN is set to "running" (closed loop) and the NOC agent gets a text that states what was applied and what was not.'],
+  ]],
+  ['Closed loop → release', 'After the hand-over, AgentRAN keeps watching on its own and gives the PRBs back once they are clean.', [
+    ['ar', 'interference_agent.py:96 work_loop → :120 _loop', 'Every 1 s: status == "running", 20 s (PRB_AGENT_INTERVAL) since the last decision, llm.ready() → evaluate("periodic").'],
+    ['ar', ':227 evaluate (no request, no evidence)', 'The same sense → decide cycle. With the jammer off, the IoT on PRBs 20–35 is back near 0 dB, and the prompt tells the model to release PRBs that are clean.'],
+    ['ar', ':194 _guardrails ("clear" → [])', 'changed is true, because the current blocklist is [[20, 36]].'],
+    ['mcp', 'set_ul_prb_blocklist(ranges=[]) → shim → prb_blocklist_set []', 'The gNB clears the mask, and the UE can use all 106 PRBs again.'],
+    ['mon', 'on_report: RAN-003 no longer matches', 'The clear timer runs. After clear_after_s (20 s) without a match, alarm_cleared is emitted.'],
+  ]],
+];
+let tSel = 0, tStep = 0;
+function drawTrace() {
+  $('tTabs').innerHTML = TRACES.map((t, i) => `<button type="button" data-t="${i}" aria-current="${i === tSel}">${esc(t[0])}</button>`).join('');
+  $('tTabs').querySelectorAll('button').forEach(b => b.onclick = () => { tSel = +b.dataset.t; tStep = 0; drawTrace(); });
+  const [, intro, steps] = TRACES[tSel];
+  $('tIntro').textContent = intro;
+  $('tList').innerHTML = steps.map(([l, w, x], i) => `<li class="${i === tStep ? 'cur' : ''}" data-s="${i}" tabindex="0">${lane(l)}<span class="w">${esc(w)}</span><span class="x">${esc(x)}</span></li>`).join('');
+  $('tList').querySelectorAll('li').forEach(li => { const go = () => { tStep = +li.dataset.s; drawTrace(); }; li.onclick = go; li.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
+  $('tPrev').disabled = tSel === 0 && tStep === 0;
+  $('tNext').disabled = tSel === TRACES.length - 1 && tStep === steps.length - 1;
+}
+$('tPrev').onclick = () => { if (tStep > 0) tStep--; else if (tSel > 0) { tSel--; tStep = TRACES[tSel][2].length - 1; } drawTrace(); };
+$('tNext').onclick = () => { if (tStep < TRACES[tSel][2].length - 1) tStep++; else if (tSel < TRACES.length - 1) { tSel++; tStep = 0; } drawTrace(); };
+drawTrace();
+
+/* ================================================================ 5a. lifecycle (port of AlarmMonitor.on_report, one type) */
+const LTYPES = { 'RAN-003': [6, 20], 'RAN-004': [6, 20], 'SVC-005': [10, 20] };
+const LT = 90;
+let lType = 'RAN-003', lM = [];
+const jam = () => Array.from({ length: LT }, (_, t) => t >= 10 && t < 50);
+function lifecycle(match, raise, clear) {
+  let pending = null, active = null, clearSince = null, n = 0;
+  const st = [], ev = [];
+  for (let now = 0; now < match.length; now++) {
+    if (match[now]) {
+      clearSince = null;
+      if (!active) {
+        if (pending === null) pending = now;
+        if (now - pending < raise) { st.push('pending'); continue; }
+        active = { id: ++n, onset: pending, raised: now }; pending = null;
+        ev.push(`ALM-${String(n).padStart(4, '0')} raised at ${now} s (onset ${active.onset} s)`);
+      }
+      st.push('active');
+    } else {
+      pending = null;
+      if (active) {
+        if (clearSince === null) clearSince = now;
+        if (now - clearSince > clear) { ev.push(`ALM-${String(active.id).padStart(4, '0')} cleared at ${now} s (rule failing since ${clearSince} s)`); active = null; clearSince = null; st.push('idle'); }
+        else st.push('clearing');
+      } else st.push('idle');
+    }
+  }
+  return { st, ev };
+}
+function drawLife() {
+  $('lType').innerHTML = Object.keys(LTYPES).map(k => `<button type="button" data-k="${k}" aria-pressed="${k === lType}">${k}</button>`).join('');
+  $('lType').querySelectorAll('button').forEach(b => b.onclick = () => { lType = b.dataset.k; drawLife(); });
+  $('lIn').innerHTML = lM.map((m, t) => `<div class="${m ? 'm' : ''}" data-t="${t}" title="${t} s: ${m ? 'matches' : 'no match'}"></div>`).join('');
+  $('lIn').querySelectorAll('div').forEach(d => d.onclick = () => { lM[+d.dataset.t] = !lM[+d.dataset.t]; drawLife(); });
+  const [r, c] = LTYPES[lType], { st, ev } = lifecycle(lM, r, c);
+  $('lOut').innerHTML = st.map((s, t) => `<div class="${s}" title="${t} s: ${s}"></div>`).join('');
+  $('lAxis').innerHTML = [0, 15, 30, 45, 60, 75, 89].map(t => `<span>${t} s</span>`).join('');
+  $('lRead').innerHTML = `<span>raise_after_s <b>${r}</b></span><span>clear_after_s <b>${c}</b></span>` + (ev.length ? ev.map(e => `<span><b>${esc(e)}</b></span>`).join('') : '<span>no alarm raised</span>');
+}
+$('lReset').onclick = () => { lM = jam(); drawLife(); };
+$('lGap').onclick = () => { lM[30] = false; lM[31] = false; drawLife(); };
+$('lFlicker').onclick = () => { [3, 4, 5, 6, 8, 9].forEach(t => { lM[t] = true; }); lM[7] = false; drawLife(); };
+lM = jam(); drawLife();
+
+/* ================================================================ 5b. guardrails (port of PRBInterferenceAgent._guardrails) */
+const G_CFG = { nof_prb: 106, max_block_fraction: 0.4 };
+const pyInt = v => {
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.trunc(v);
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (typeof v === 'string' && /^\s*[-+]?\d+\s*$/.test(v)) return parseInt(v, 10);
+  throw new Error('int()');
+};
+const pyStr = v => JSON.stringify(v).replace(/,/g, ', ').replace(/"/g, "'");
+function guardrails(decision, current) {
+  const notes = [], action = (decision || {}).action ?? 'keep';
+  if (action === 'keep') return [current, ['keep current blocklist']];
+  if (action === 'clear') return [[], []];
+  const ranges = [];
+  for (const r of decision.ul_block_ranges || []) {
+    let a, b;
+    try { if (r === null || typeof r !== 'object' || r.length < 2) throw new Error(); a = pyInt(r[0]); b = pyInt(r[1]); }
+    catch (e) { notes.push(`dropped malformed range ${pyStr(r)}`); continue; }
+    a = Math.max(0, a); b = Math.min(G_CFG.nof_prb, b);
+    if (a >= b) { notes.push(`dropped empty range ${pyStr(r)}`); continue; }
+    ranges.push([a, b]);
+  }
+  ranges.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const merged = [];
+  for (const [a, b] of ranges) { if (merged.length && a <= merged[merged.length - 1][1]) merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b); else merged.push([a, b]); }
+  const total = merged.reduce((s, [a, b]) => s + b - a, 0), limit = Math.trunc(G_CFG.max_block_fraction * G_CFG.nof_prb);
+  if (total > limit) { notes.push(`rejected: ${total} PRBs exceeds guardrail of ${limit}`); return [current, notes]; }
+  return [merged, notes];
+}
+const G_PRE = [
+  ['Jammer with guard', '{"action": "block", "ul_block_ranges": [[19, 37]], "reasoning": "PRBs 20-35 carry IoT ~25 dB; add 1 guard PRB each side."}', '[]'],
+  ['Overlapping', '{"action": "block", "ul_block_ranges": [[28, 36], [20, 30], [60, 62]], "reasoning": "two reports of the same jammer plus a spur"}', '[]'],
+  ['Too wide', '{"action": "block", "ul_block_ranges": [[0, 50]], "reasoning": "block the lower half"}', '[[20, 36]]'],
+  ['Malformed', '{"action": "block", "ul_block_ranges": [[20, "x"], [100, 120], [50, 50], ["20", 36.7]], "reasoning": "messy answer"}', '[]'],
+  ['Release', '{"action": "clear", "ul_block_ranges": [], "reasoning": "IoT on 20-35 back to 0 dB"}', '[[20, 36]]'],
+  ['Keep', '{"action": "keep", "reasoning": "still interfered"}', '[[20, 36]]'],
+];
+let gSel = 0;
+function drawGuard() {
+  let dec, cur, err = '';
+  try { dec = JSON.parse($('gIn').value); } catch (e) { err = 'The decision is not valid JSON. evaluate() then falls back to {"action": "keep", "reasoning": "unparseable answer"}.'; dec = { action: 'keep' }; }
+  try { cur = JSON.parse($('gCur').value); if (!Array.isArray(cur)) throw new Error(); } catch (e) { cur = []; err += ' The current blocklist must be a JSON list such as [[20, 36]]; [] is used.'; }
+  const [out, notes] = guardrails(dec, cur), changed = JSON.stringify(out) !== JSON.stringify(cur);
+  const n = out.reduce((s, [a, b]) => s + b - a, 0);
+  $('gOut').innerHTML = (err ? `<div style="color:var(--alarm)">${esc(err.trim())}</div>` : '')
+    + `<div class="readouts"><span>applied ranges <b>${esc(JSON.stringify(out))}</b></span><span>blocked PRBs <b>${n}</b> / 106</span><span>changed <b>${changed}</b></span></div>`
+    + `<div>${changed ? `MCP <code>set_ul_prb_blocklist(ranges=${esc(JSON.stringify(out))})</code> is called, then the agent waits 8 s and verifies.` : 'No MCP call: the blocklist stays as it is, and the cycle is recorded as "no change".'}</div>`
+    + `<div class="cap">guardrail notes: ${notes.length ? esc(notes.join('; ')) : 'none'}</div>`;
+}
+function loadG(i) { gSel = i; $('gIn').value = G_PRE[i][1]; $('gCur').value = G_PRE[i][2]; drawG(); }
+function drawG() {
+  $('gPresets').innerHTML = G_PRE.map((p, i) => `<button type="button" data-g="${i}" aria-pressed="${i === gSel}">${esc(p[0])}</button>`).join('');
+  $('gPresets').querySelectorAll('button').forEach(b => b.onclick = () => loadG(+b.dataset.g));
+  drawGuard();
+}
+$('gIn').addEventListener('input', () => { gSel = -1; drawG(); });
+$('gCur').addEventListener('input', () => { gSel = -1; drawG(); });
+loadG(0);
+
+/* ================================================================ 6. contracts */
+const PAY = [
+  ['kpm_report', 'Produced by the shim (kpm_subscribe). Read by AlarmMonitor.on_report → catalogue.features. GET /kpm/snapshot returns the same body without type, id, seq and blocklist; mcp_ocudu, catalogue._fetch and LiveTools._snap read it. Example: a live report from the clean cell, 2026-11-29, with lists shortened.',
+`{"type": "kpm_report", "id": "sub-…", "seq": …, "report_period_s": 1.0, "ts": 1795938580.05, "window_s": 8.0,
+ "cell": {"pci": 1, "average_latency": 32, "max_latency": 5585, "nof_failed_uci_allocs": 0,
+          "late_ul_harqs": 0, "late_dl_harqs": 0, "failed_ul_pdcch": 0, …},
+ "ues": {"17921": {"ul_sinr_db": 25.2, "ul_mcs": 28, "ul_brate_mbps": 61.02, "ul_bler_pct": 0.0,
+                   "ul_nof_ok": 4254, "ul_nof_nok": 0, "ul_bsr_bytes": 59836, "dl_cqi": 15, "dl_mcs": 28,
+                   "dl_brate_mbps": 1.81, "dl_bler_pct": 0.0, "ta_ns": 520.76, "phr": 0, "samples": 5}},
+ "prb_interference": {"nof_prb": 106, "window_s": 8.0, "reports": 16, "baseline": "per-PRB learned",
+   "threshold_db": 12.0, "iot_db": [0.1, 0.1, 0.1, 0.0, 0.3, -0.1, …], "ni_dbm": [-89.23, -88.35, …],
+   "pusch_use": [0.025, …, 0.827, …, 0.304],
+   "elevated_prb_ranges": [], "elevated_prb_count": 0, "elevated_ranges_detail": [],
+   "mean_iot_db": 0.13, "rtwp_dbm": -60.5, "noise_floor_dbm_per_prb": -93.22, "max_ni_dbm": -63.92,
+   "ul_prbs_used_avg": 77.4, "ue_on_interfered_pct": 0.0, "avg_occupied_prbs": 80.4},
+ "blocklist": {"ul": [], "dl": []}}
+
+While jammed, elevated_ranges_detail holds entries such as
+ {"prbs": "20-35", "start": 20, "stop": 36, "mean_ni_dbm": -69.3, "mean_iot_db": 25.1, "max_iot_db": 25.1}`],
+  ['alarm', 'Produced by AlarmMonitor.on_report. Read by noc_live (build_incident_row, t_query_alarm, _alarm_type), /api/state and the dashboard. Emitted as a copy in alarm_raised, alarm_update and alarm_cleared. Values from the run of 2026-11-28 22:43 (INC-LIVE-00001); timestamps elided.',
+`{"id": "ALM-0001", "type": "RAN-003",
+ "name": "High RTWP / UL interference (narrowband) (RAN-003)", "problem_code": "RAN-003",
+ "sop": "ran_interference_mitigation", "severity": "MAJOR", "clear_after_s": 20,
+ "probable_causes": ["External narrowband interferer on part of the UL carrier",
+                     "Intermodulation or PIM product falling on a PRB range"],
+ "raised_at": …, "onset_t": …,
+ "evidence": ["max_interfered_range_prbs = 16 >= 3", "carrier_iot_db = 4.53 > 2",
+              "rtwp_rise_db = 14.34 > 3", "service_impact = True == True"],
+ "kpi": {"ul_sinr_db": 13.85, "ul_bler_pct": 41.4, "ul_mcs": …, "ul_brate_mbps": …},
+ "baseline": {"ul_sinr_db": …, "ul_mcs": …, …}, "rtwp": -57.12,
+ "text": "High RTWP / UL interference (narrowband) on carrier 1748.2 MHz (gNB-OCUDU-01/Cell-1): carrier-average IoT 4.53 dB, RTWP -57.12 dBm, UL BLER 41.4%, UL SINR 13.85 dB. Service impact detected."}`],
+  ['hand-over', 'Built in noc_live.t_apply_configuration. The request text comes from the NOC agent; the evidence comes from correlate(confirm, localise). Both are passed to PRBInterferenceAgent.evaluate, which puts them in the prompt and in the agent_thinking event. Values from the same run; the verdict is shortened.',
+`NOC agent tool call (turn 5):
+ apply_configuration(element_id="gNB-OCUDU-01", config_type="interference_mitigation",
+                     parameters="block_prb_range=20-35; ul_power_control_offset=-3_dB")
+
+request  = "NOC request on gNB-OCUDU-01: interference_mitigation. block_prb_range=20-35; ul_power_control_offset=-3_dB"
+evidence = {"alarm": "ALM-0001", "alarm_type": "RAN-003",
+  "interfered_prb_ranges": [{"prbs": "20-35", "start": 20, "stop": 36, "mean_ni_dbm": -69.3,
+                             "mean_iot_db": 25.1, "max_iot_db": 25.1}],
+  "temporal_pattern": "constant (present in every report since onset); onset 21 s ago, mean 24.9 dB, std 1.0 dB, present in 100% of 44 reports since onset",
+  "ue_on_interfered_pct": 15.7,
+  "verdict": "confirm: 3/3 deviate; impact: …; rule-out counters …"}
+
+Answer returned to the NOC agent:
+ "Configuration applied … Executed change: UL PRB blocklist set to [[20, 36]] … Only UL PRB blanking is executed by this
+  controller; any other settings in the request (power control, MCS, gain, ...) were NOT applied. …
+  KPIs 8 s after the change: SINR 13.84->25.78, BLER 40.8->0.0, MCS 13->28, UL Mbps 16.59->56.35. Closed-loop supervision enabled."`],
+  ['decision record', 'Produced by PRBInterferenceAgent.evaluate. Emitted as agent_decision (before acting) and agent_verify (outcome), and returned to t_apply_configuration. The last 50 are kept in agent.decisions. Reasoning and outcome from the same run.',
+`{"time": "22:4…", "trigger": "noc", "request": "NOC request on gNB-OCUDU-01: interference_mitigation. …",
+ "intent": "Mitigate the uplink interference reported by the NOC: …", "llm_seconds": …,
+ "reasoning": "<model thinking>", "answer": "<model text ending in the JSON object>",
+ "decision": {"action": "block", "ul_block_ranges": [[20, 36]],
+              "reasoning": "Persistent high‑IoT interference on PRBs 20‑35 warrants blocking that range (16 PRBs, ~15% of total, well below the 40% limit) to protect PUSCH scheduling."},
+ "guardrail_notes": [], "applied_ranges": [[20, 36]], "changed": true,
+ "tool_result": "UL PRB blocklist now [[20, 36]] on cell 0",
+ "before": {"ul_sinr_db": 13.84, "ul_bler_pct": 40.8, "ul_mcs": 13, "ul_brate_mbps": 16.59, "rtwp_dbm": …, …},
+ "after":  {"ul_sinr_db": 25.78, "ul_bler_pct": 0.0, "ul_mcs": 28, "ul_brate_mbps": 56.35, …},
+ "outcome": {"delta": {…}, "summary": "SINR 13.84->25.78, BLER 40.8->0.0, MCS 13->28, UL Mbps 16.59->56.35"}}`],
+  ['gNB remote commands', 'Sent by the shim (ws_command) on ws :8101. Handled by the two patched oCUDU commands. Ranges are [start, stop) CRBs. Reply fields as written in execute().',
+`→ {"cmd": "prb_blocklist_set", "cell_index": 0, "direction": "ul", "ranges": [[20, 36]]}
+← {"cmd": "prb_blocklist_set", "result": {"cell_index": 0, "direction": "ul", "ranges": [[20, 36]]}}
+
+→ {"cmd": "prb_blocklist_get", "cell_index": 0}
+← {"cmd": "prb_blocklist_get", "result": {"cell_index": 0, "ul": [[20, 36]], "dl": []}}
+
+→ {"cmd": "prb_blocklist_set", "cell_index": 0, "direction": "ul", "ranges": []}     (clears the UL list)`],
+];
+let cSel = 0;
+function drawPay() {
+  $('cTabs').innerHTML = PAY.map((p, i) => `<button type="button" data-c="${i}" aria-current="${i === cSel}">${esc(p[0])}</button>`).join('');
+  $('cTabs').querySelectorAll('button').forEach(b => b.onclick = () => { cSel = +b.dataset.c; drawPay(); });
+  $('cWho').textContent = PAY[cSel][1];
+  $('cBody').textContent = PAY[cSel][2];
+}
+drawPay();
+const EVENTS = [
+  ['alarm_raised · alarm_update · alarm_cleared', 'mon', 'alarm_monitor.on_report', 'overview pills and story, NOC page, flow, architecture'],
+  ['noc_start · noc_turn_start · noc_turn', 'noc', 'noc_live.run_noc_session', 'NOC page: prompts, reasoning per turn'],
+  ['noc_tool_call · noc_tool_result', 'noc', 'run_noc_session', 'NOC page tool cards (backend lane from NOC_TOOL_BACKEND), flow'],
+  ['noc_handover', 'noc', 't_apply_configuration', 'NOC page hand-over, AgentRAN page, flow "intent + evidence"'],
+  ['noc_end · noc_error', 'noc / ui', 'run_noc_session, start_noc', 'NOC page close code and summary'],
+  ['agent_thinking', 'ar', 'evaluate', 'AgentRAN page: prompt, evidence'],
+  ['agent_tool_call · agent_tool_result', 'ar', 'call_tool', 'AgentRAN page sense/act, flow (routine reads hidden by default)'],
+  ['agent_decision · agent_verify', 'ar / ui', 'evaluate; operator actions in demo_server', 'AgentRAN cycles, overview markers, PRB map'],
+  ['agent_mode · agent_error', 'ar / ui', 't_apply_configuration, /api/agent/mode, work_loop', 'closed-loop pill'],
+  ['interferer · reset · noc_auto · ticket', 'ui / noc', 'demo_server endpoints, t_create_trouble_ticket', 'overview markers, flow'],
+];
+$('evTable').innerHTML = '<thead><tr><th>Event types</th><th>From</th><th>Emitted in</th><th>Shown on</th></tr></thead><tbody>'
+  + EVENTS.map(([t, l, w, s]) => `<tr><td><code>${esc(t)}</code></td><td>${l.split(' / ').map(lane).join(' ')}</td><td class="cap">${esc(w)}</td><td class="cap">${esc(s)}</td></tr>`).join('') + '</tbody>';
+const EPS = [
+  ['gNB :8101 (ws)', 'metrics_subscribe · prb_blocklist_set · prb_blocklist_get', 'shim'],
+  ['shim :8180', 'GET /health · /kpm/snapshot · /kpm/history · /prb_ni/latest · /prb_ni/history · /control/blocklist · /control/log · /baseline; POST /control/prb_blocklist · /baseline/capture; WS /kpm/subscribe', 'monitor, catalogue, MCP, demo server'],
+  ['interferer :8190', 'GET /status · /spectrum; POST /interference · /noise', 'demo server, scenario script'],
+  ['demo server :7870', 'GET / · /api/state · /api/events (SSE) · /api/agents/info · /api/catalogue · /api/correlate · /api/find_counters; POST /api/interferer · /api/noc/run · /api/noc/stop · /api/noc/auto · /api/agent/mode · /api/agent/evaluate · /api/agent/clear · /api/reset · /api/baseline/capture', 'dashboard, scenario script'],
+  ['MCP mcp_ocudu.py (stdio)', 'get_kpm_snapshot · get_prb_blocklist · set_ul_prb_blocklist · clear_ul_prb_blocklist', 'AgentRAN agent'],
+  ['MCP mcp_telemetry.py (stdio)', 'list_alarm_types · find_counters · get_counters · correlate_alarm', 'any MCP client (optional)'],
+  ['vLLM :8000', 'POST /v1/chat/completions · GET /v1/models', 'llm.py'],
+];
+$('epTable').innerHTML = '<thead><tr><th>Server</th><th>Endpoints / tools</th><th>Clients</th></tr></thead><tbody>'
+  + EPS.map(([s, e, c]) => `<tr><td style="white-space:nowrap"><b>${esc(s)}</b></td><td class="path">${esc(e)}</td><td class="cap">${esc(c)}</td></tr>`).join('') + '</tbody>';
+
+/* ================================================================ 7. recipes */
+const RECIPES = [
+  ['Add an alarm type', [
+    'In <code>telemetry/catalogue.yaml</code> add <code>alarm_types.&lt;ID&gt;</code>: name, problem_code, sop (it must be a key in the recipe\'s <code>reasoning_processes.py</code>, or <code>sop_for</code> falls back to its default), probable_causes, keywords, raise_after_s, clear_after_s, detect, severity, and counters by role.',
+    'If the rule needs a number that <code>catalogue.features()</code> does not compute yet, add it there. That is the only code change.',
+    'Add a synthetic-report test in <code>telemetry/test_catalogue.py</code> and run <code>python -m telemetry.test_catalogue</code>. Check that the new type does not also match the existing cases.',
+    'Restart the demo server. The monitor, the NOC tools, /api/catalogue and the Counters & alarms page pick it up with no further edits.']],
+  ['Add a counter', [
+    'Add <code>counters.&lt;id&gt;</code> with <code>path</code> (where it sits in the snapshot), or <code>computed</code>; <code>history</code> if the shim\'s /kpm/history rows carry it (needed for "before onset"); and a <code>normal</code> rule.',
+    'If the value is not in the snapshot yet, add it in the shim: <code>ue_summary</code> / <code>cell_summary</code> / <code>prb_summary</code>, and in <code>State.history</code> for the time series.',
+    'List it under a role of each alarm type it matters for. <code>test_catalogue_is_consistent</code> fails if a role names an unknown counter.']],
+  ['Answer another NOC tool from live data', [
+    'Write <code>async def t_&lt;tool_name&gt;(self, &lt;args&gt;, **_)</code> in <code>LiveTools</code> (noc_live.py). <code>call()</code> finds it by name. Keep <code>**_</code>, because the model sometimes adds arguments.',
+    'If it reports counters, call <code>self._corr((roles…))</code> rather than fetching counters directly, so the catalogue remains the one place that decides what is relevant.',
+    'Add the tool to <code>NOC_TOOL_BACKEND</code> in <code>static/core.js</code> so the NOC page and the message flow show which component answered.']],
+  ['Change how AgentRAN decides', [
+    'Timing and limits: <code>CONFIG</code> in interference_agent.py (decision_interval_s, kpm_window_s, iot_threshold_db, settle_s, max_block_fraction). The interval can also be set with <code>PRB_AGENT_INTERVAL</code>.',
+    'What the model sees: <code>_prompt</code>. Hard limits belong in <code>_guardrails</code>, not in the prompt.',
+    'A new action, for example DL blocking: add an MCP tool in <code>mcp_ocudu.py</code>, call it through <code>call_tool</code>, and extend <code>_guardrails</code> and the JSON answer format together.']],
+  ['Change oCUDU code', [
+    'Edit in <code>~/agentran_demo/ocudu</code> only. Never edit <code>~/ocudu202604</code> or <code>~/ocudu202608</code>. Rebuild with <code>cmake --build build -j --target gnb</code>; the plugin builds with it.',
+    'Regenerate the patch on the upstream base: <code>git -C ~/agentran_demo/ocudu add -N plugins include/ocudu/scheduler/sched_prb_blocklist.h &amp;&amp; git -C ~/agentran_demo/ocudu diff ea1f0fe -- . ":!build" &gt; ocudu_patches/0001-agentran-prb-blocklist-and-interference-tap.patch</code>, then commit it on the demo branch.',
+    'To rebuild from scratch: clone oCUDU, <code>git checkout ea1f0fe</code>, <code>git apply</code> the patch, then configure and build as usual.']],
+  ['Add a dashboard page', [
+    'Add <code>&lt;section class="page" id="p-x"&gt;</code> to index.html, a route in <code>PAGES</code> (core.js), and a script that renders on <code>onState</code> and on the <code>pageopen</code> event.',
+    'Read live data from <code>APP.st</code> (/api/state) and <code>APP.events</code> (the SSE log). Add a server endpoint only for data that is neither.',
+    'Scope CSS under the page. Generic class names (<code>.right</code>, <code>.act</code>, <code>.tool</code>) have collided before.']],
+  ['Debug a run', [
+    '<code>scripts/demo.sh status</code>, then <code>curl -s :8180/health</code> (seconds_since_metrics and seconds_since_prb_report should both be about 1 s or less, and kpm_subscribers ≥ 1).',
+    'Logs are in <code>~/agentran_demo/logs/</code>: gnb.out and gnb.log, interferer.out, shim.out, demo.out. A full NOC transcript, with all messages, is in <code>~/agentran_demo/state/noc_runs/</code>.',
+    'No alarm while jammed? Check that a baseline exists (IoT rules are skipped without one) and that /kpm/snapshot shows elevated_prb_ranges.']],
+];
+$('recipes').innerHTML = RECIPES.map(([t, s], i) => `<details ${i === 0 ? 'open' : ''}><summary>${t}</summary><ol style="margin:0">${s.map(x => `<li>${x}</li>`).join('')}</ol></details>`).join('');
+
+/* ================================================================ 8. sharp edges */
+const EDGES = [
+  ['One cell, one UE.', '<code>catalogue._first_ue</code>, <code>LiveTools._ue</code> and <code>_kpi_brief</code> take the first UE. The blocklist cache and all MCP calls use <code>cell_index 0</code>. Multi-UE features would need per-UE aggregation in the shim and the catalogue.'],
+  ['The 12 dB interference threshold is in four places.', '<code>catalogue.IOT_THRESHOLD_DB</code> (the monitor imports it), <code>interference_agent.CONFIG["iot_threshold_db"]</code>, <code>threshold_db=12</code> in <code>LiveTools._snap</code>, and <code>IOT_THR</code> in overview.js. Change them together.'],
+  ['RAN-003 constants in alarm_monitor.py are documentation only.', '<code>MIN_RANGE_PRBS</code>, <code>RTWP_RISE_DB</code> and <code>MEAN_IOT_ALARM_DB</code> are shown on the dashboard. The real rule is in catalogue.yaml.'],
+  ['Hand-over detection is a keyword match.', '<code>t_apply_configuration</code> treats any config_type or parameters text that mentions prb, interf, block, … as a PRB request. It always applies AgentRAN\'s own ranges, not the numbers the NOC agent wrote.'],
+  ['Site facts are static text.', 'Topology, power, containers, signalling and RF hardware status in <code>LiveTools</code> are fixed strings for the lab site, not live checks.'],
+  ['The recipe is a code dependency.', 'noc_live imports <code>explore_core.py</code> by path and calls six of its functions. A recipe update that renames them breaks the NOC agent at import time. Pin the recipe checkout or test after updating it.'],
+  ['Alarms must be emitted as copies.', 'The live alarm dict is updated in place on every report. Emitting the dict itself let the NOC page show a later severity for an earlier event.'],
+  ['The settle time in the NOC answer is a literal.', '<code>t_apply_configuration</code> writes "KPIs 8 s after the change" with <code>int(8)</code>, not <code>CONFIG["settle_s"]</code>.'],
+  ['RTWP is not a reliable indicator here.', 'It is dominated by srsUE spurs and varied between runs (−60 vs −73.6 dBm). Carrier IoT and the noise floor are the dependable carrier-level counters, which is why RAN-003 accepts any of the three.'],
+  ['ZMQ runs slower than real time (about 0.35×).', 'All timers (raise after 6 s, clear after 20 s, the 20 s decision interval) are wall-clock time, and air-time rates are about twice the iperf rate.'],
+];
+$('edges').innerHTML = EDGES.map(([h, t]) => `<li><b>${h}</b> ${t}</li>`).join('');
+</script>
+</body></html>
